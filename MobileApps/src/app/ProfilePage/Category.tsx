@@ -21,6 +21,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { categoryService, CATEGORIES_QUERY_KEY } from '@/services/category.service';
 import { CategoryResponse, CategoryType } from '@/types/category';
 import { SkeletonBox } from '@/components/Skeleton';
+import { ErrorState } from '@/components/ErrorState';
 
 // Enable LayoutAnimation on Android (Old Architecture only)
 if (Platform.OS === 'android' && !(globalThis as any)?._IS_FABRIC && !((globalThis as any)?.nativeFabricUIManager)) {
@@ -58,6 +59,8 @@ export default function CategoryScreen() {
 
   const [activeTab, setActiveTab] = useState<CategoryType>('expense');
   const [aiAutoCreate, setAiAutoCreate] = useState(true);
+  const [isSearchVisible, setIsSearchVisible] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
 
   // State untuk Modal CRUD
   const [modalVisible, setModalVisible] = useState(false);
@@ -71,11 +74,18 @@ export default function CategoryScreen() {
   const {
     data: categories = [],
     isLoading,
+    isError,
     refetch,
   } = useQuery({
     queryKey: [...CATEGORIES_QUERY_KEY, activeTab],
     queryFn: () => categoryService.getCategories(activeTab),
   });
+
+  const filteredCategories = searchQuery.trim()
+    ? categories.filter((c) =>
+        c.name.toLowerCase().includes(searchQuery.trim().toLowerCase()),
+      )
+    : categories;
 
   const createMutation = useMutation({
     mutationFn: categoryService.createCategory,
@@ -193,12 +203,15 @@ export default function CategoryScreen() {
     deleteMutation.isPending;
 
   return (
-    <View className="flex-1 bg-[#EEF3F9]" style={{ paddingTop: insets.top }}>
+    <View className="flex-1 bg-[#F9FAFB]" style={{ paddingTop: insets.top }}>
       {/* HEADER */}
       <View className="flex-row items-center justify-between px-6 pt-4 pb-2">
         <View className="flex-row items-center">
           <Pressable
             onPress={() => router.back()}
+            accessibilityRole="button"
+            accessibilityLabel="Kembali"
+            hitSlop={10}
             className="w-10 h-10 rounded-full bg-white items-center justify-center border border-[#E2EAF3] mr-4"
           >
             <Feather name="arrow-left" size={20} color="#0F172A" />
@@ -207,10 +220,45 @@ export default function CategoryScreen() {
             Kategori
           </Text>
         </View>
-        <Pressable className="w-10 h-10 rounded-full bg-[#E2EAF3] items-center justify-center">
-          <Feather name="search" size={20} color="#475569" />
+        <Pressable
+          onPress={() => {
+            setIsSearchVisible((prev) => !prev);
+            if (isSearchVisible) setSearchQuery('');
+          }}
+          accessibilityRole="button"
+          accessibilityLabel={isSearchVisible ? 'Tutup pencarian kategori' : 'Cari kategori'}
+          hitSlop={10}
+          className="w-10 h-10 rounded-full bg-[#E2EAF3] items-center justify-center"
+        >
+          <Feather name={isSearchVisible ? 'x' : 'search'} size={20} color="#475569" />
         </Pressable>
       </View>
+
+      {isSearchVisible && (
+        <View className="px-6 mt-2">
+          <View className="bg-white rounded-2xl px-4 h-12 flex-row items-center border border-[#E2EAF3]">
+            <Feather name="search" size={16} color="#94A3B8" />
+            <TextInput
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder="Cari nama kategori..."
+              placeholderTextColor="#94A3B8"
+              autoFocus
+              className="flex-1 ml-2.5 text-[14px] font-['Nunito_600SemiBold'] text-[#0F172A]"
+            />
+            {searchQuery.length > 0 && (
+              <Pressable
+                onPress={() => setSearchQuery('')}
+                accessibilityRole="button"
+                accessibilityLabel="Hapus teks pencarian"
+                hitSlop={10}
+              >
+                <Feather name="x-circle" size={16} color="#94A3B8" />
+              </Pressable>
+            )}
+          </View>
+        </View>
+      )}
 
       {/* TABS */}
       <View className="px-6 mt-4 mb-2">
@@ -300,21 +348,30 @@ export default function CategoryScreen() {
                   </View>
                 ))}
               </View>
-            ) : categories.length === 0 ? (
+            ) : isError ? (
+              <View className="p-2">
+                <ErrorState
+                  title="Gagal memuat kategori"
+                  onRetry={() => refetch()}
+                />
+              </View>
+            ) : filteredCategories.length === 0 ? (
               <View className="py-8 items-center">
                 <Text className="text-[14px] font-['Nunito_600SemiBold'] text-[#64748B]">
-                  Belum ada kategori
+                  {searchQuery.trim()
+                    ? 'Kategori tidak ditemukan'
+                    : 'Belum ada kategori'}
                 </Text>
               </View>
             ) : (
-              categories.map((cat, index) => {
+              filteredCategories.map((cat, index) => {
                 const isProtected = isCategoryProtected(cat);
                 return (
                   <View
                     key={cat.id}
                     className="flex-row items-center justify-between p-3"
                     style={{
-                      borderBottomWidth: index !== categories.length - 1 ? 1 : 0,
+                      borderBottomWidth: index !== filteredCategories.length - 1 ? 1 : 0,
                       borderBottomColor: '#F1F5F9',
                     }}
                   >
@@ -348,6 +405,9 @@ export default function CategoryScreen() {
                     ) : (
                       <Pressable
                         onPress={() => openEditModal(cat)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Edit kategori ${cat.name}`}
+                        hitSlop={10}
                         className="px-2 py-2"
                       >
                         <Feather name="edit-2" size={18} color="#94A3B8" />
@@ -404,7 +464,7 @@ export default function CategoryScreen() {
                     AI Auto-Create
                   </Text>
                   <Text className="text-[12px] font-['Nunito_600SemiBold'] text-[#64748B] mt-0.5">
-                    Izinkan AI membuat kategori baru jika tidak ada yang cocok
+                    Aturan AI aktif otomatis di Sprint 3; preferensi ini disimpan sementara
                   </Text>
                 </View>
               </View>
@@ -458,6 +518,9 @@ export default function CategoryScreen() {
               </Text>
               <Pressable
                 onPress={() => setModalVisible(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Tutup modal kategori"
+                hitSlop={10}
                 className="w-8 h-8 rounded-full bg-[#F1F5F9] items-center justify-center"
               >
                 <Feather name="x" size={18} color="#64748B" />

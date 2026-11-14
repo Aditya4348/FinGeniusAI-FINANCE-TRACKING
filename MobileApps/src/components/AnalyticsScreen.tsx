@@ -11,6 +11,7 @@ import {
 } from '@/services/transaction.service';
 import { SummaryPeriod } from '@/types/transaction';
 import { SkeletonBox } from '@/components/Skeleton';
+import { ErrorState } from '@/components/ErrorState';
 
 const PERIOD_MAP: Record<string, SummaryPeriod> = {
   'Bulan Ini': 'this_month',
@@ -37,7 +38,7 @@ export default function AnalyticsScreen({ embedded = false }: { embedded?: boole
 
   const apiPeriod = PERIOD_MAP[period] || 'this_month';
 
-  const { data: summary, isLoading, refetch } = useQuery({
+  const { data: summary, isLoading, isError, refetch } = useQuery({
     queryKey: [...TRANSACTIONS_SUMMARY_QUERY_KEY, apiPeriod],
     queryFn: () => transactionService.getSummary({ period: apiPeriod }),
   });
@@ -63,7 +64,7 @@ export default function AnalyticsScreen({ embedded = false }: { embedded?: boole
   }, [refetchUser, refetch, queryClient]);
 
   return (
-    <View className="flex-1" style={{ backgroundColor: '#EEF3F9', paddingTop: embedded ? 0 : insets.top }}>
+    <View className="flex-1" style={{ backgroundColor: '#F9FAFB', paddingTop: embedded ? 0 : insets.top }}>
       
       {/* Header & Period Selector */}
       <View className="flex-row items-center justify-between px-6 pt-4 pb-2">
@@ -80,7 +81,7 @@ export default function AnalyticsScreen({ embedded = false }: { embedded?: boole
 
       <ScrollView 
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 16, paddingBottom: 16 }}
+        contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 16, paddingBottom: 96 }}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -105,9 +106,19 @@ export default function AnalyticsScreen({ embedded = false }: { embedded?: boole
               <SkeletonBox width="100%" height={16} borderRadius={8} style={{ marginBottom: 20 }} />
               <SkeletonBox width="100%" height={56} borderRadius={16} />
             </>
+          ) : isError ? (
+            <ErrorState
+              title="Gagal memuat ringkasan analitik"
+              onRetry={() => refetch()}
+            />
           ) : (
             <>
-              <Text className="text-[34px] font-['Nunito_800ExtraBold'] text-[#0F172A] tracking-tight mb-5">
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
+                className="text-[34px] font-['Nunito_800ExtraBold'] text-[#0F172A] tracking-tight mb-5"
+              >
                 {formatRupiah(totalExpense)}
               </Text>
 
@@ -192,7 +203,12 @@ export default function AnalyticsScreen({ embedded = false }: { embedded?: boole
                   </View>
 
                   {/* Amount */}
-                  <Text className="text-[15px] font-['Nunito_800ExtraBold'] text-[#0F172A]">
+                  <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                    className="text-[15px] font-['Nunito_800ExtraBold'] text-[#0F172A]"
+                  >
                     {formatRupiah(item.amount)}
                   </Text>
                 </View>

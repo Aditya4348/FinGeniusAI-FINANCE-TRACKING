@@ -12,6 +12,7 @@ import {
 } from "@/services/transaction.service";
 import { TransactionResponse, TransactionType } from "@/types/transaction";
 import { SkeletonBox } from "@/components/Skeleton";
+import { ErrorState } from "@/components/ErrorState";
 
 type HistoryTab = "riwayat" | "analisis";
 
@@ -69,6 +70,7 @@ export default function HistoryScreen() {
   const {
     data: transactions = [],
     isLoading,
+    isError,
     refetch,
   } = useQuery({
     queryKey: [...TRANSACTIONS_QUERY_KEY, { type: apiTypeFilter ?? "all" }],
@@ -174,7 +176,7 @@ export default function HistoryScreen() {
 
   return (
     <View
-      className={`flex-1 ${activeTab === "riwayat" ? "bg-[#F9FAFB]" : "bg-[#EEF3F9]"}`}
+      className="flex-1 bg-[#F9FAFB]"
       style={{ paddingTop: insets.top }}
     >
       {/* TAB UTAMA HEADER: Riwayat Transaksi vs Analisis Keuangan */}
@@ -305,6 +307,11 @@ export default function HistoryScreen() {
                     />
                   ))}
                 </View>
+              ) : isError ? (
+                <ErrorState
+                  title="Gagal memuat riwayat transaksi"
+                  onRetry={() => refetch()}
+                />
               ) : (
                 <View className="py-12 items-center">
                   <Text className="text-[14px] font-['Nunito_600SemiBold'] text-[#64748B]">
@@ -316,7 +323,7 @@ export default function HistoryScreen() {
             contentContainerStyle={{
               paddingHorizontal: 24,
               paddingTop: 16,
-              paddingBottom: 10,
+              paddingBottom: 96,
             }}
             showsVerticalScrollIndicator={false}
             refreshControl={

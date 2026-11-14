@@ -9,13 +9,17 @@ import {
   Alert,
   StyleSheet,
   RefreshControl,
+  KeyboardAvoidingView,
+  Platform,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   GradientCard,
   CapitalCard,
   TransactionItem,
   DailyBudgetCard,
 } from "@/components/FinanceUI";
+import { ErrorState } from "@/components/ErrorState";
 import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
 import { useState, useEffect, useCallback } from "react";
@@ -82,6 +86,7 @@ function resolveBadgeColor(tx: TransactionResponse): string {
 }
 
 export default function OverviewScreen() {
+  const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, isLoading: isUserLoading, refetchUser } = useAuth();
   const queryClient = useQueryClient();
@@ -105,6 +110,7 @@ export default function OverviewScreen() {
   const {
     data: walletSummary,
     isLoading: isWalletsLoading,
+    isError: isWalletsError,
     refetch: refetchWallets,
   } = useQuery({
     queryKey: WALLETS_QUERY_KEY,
@@ -114,6 +120,7 @@ export default function OverviewScreen() {
   const {
     data: budgetStatus,
     isLoading: isBudgetLoading,
+    isError: isBudgetError,
     refetch: refetchBudgetStatus,
   } = useQuery({
     queryKey: BUDGET_STATUS_QUERY_KEY,
@@ -123,6 +130,7 @@ export default function OverviewScreen() {
   const {
     data: recentTransactions = [],
     isLoading: isTransactionsLoading,
+    isError: isTransactionsError,
     refetch: refetchTransactions,
   } = useQuery({
     queryKey: [...TRANSACTIONS_QUERY_KEY, { limit: 5 }],
@@ -209,11 +217,11 @@ export default function OverviewScreen() {
     <View className="flex-1 bg-[#F9FAFB]">
       <ScrollView
         className="flex-1"
-        contentContainerClassName="p-6 pt-[60px]"
         contentContainerStyle={{
           paddingHorizontal: 24,
+          paddingTop: insets.top + 16,
+          paddingBottom: 16,
           gap: 10,
-          paddingVertical: 1,
         }}
         refreshControl={
           <RefreshControl
@@ -272,6 +280,9 @@ export default function OverviewScreen() {
           </Pressable>
           <Pressable
             onPress={() => setIsCensored(!isCensored)}
+            accessibilityRole="button"
+            accessibilityLabel={isCensored ? "Tampilkan saldo" : "Sembunyikan saldo"}
+            hitSlop={10}
             className="w-10 h-10 rounded-full bg-[#F2F2F7] justify-center items-center"
           >
             <Feather
@@ -291,6 +302,13 @@ export default function OverviewScreen() {
               borderRadius={24}
               style={{ marginBottom: 14 }}
             />
+          ) : isBudgetError ? (
+            <View className="mb-4">
+              <ErrorState
+                title="Gagal memuat batas harian"
+                onRetry={() => refetchBudgetStatus()}
+              />
+            </View>
           ) : (
             <Pressable onPress={() => router.push("/ProfilePage/LimitDay")}>
               <DailyBudgetCard
@@ -315,6 +333,11 @@ export default function OverviewScreen() {
                 borderRadius={24}
               />
             </>
+          ) : isWalletsError ? (
+            <ErrorState
+              title="Gagal memuat saldo dompet"
+              onRetry={() => refetchWallets()}
+            />
           ) : (
             <>
               <GradientCard
@@ -323,6 +346,7 @@ export default function OverviewScreen() {
                 )}
                 title={primaryWallet ? primaryWallet.name : "Saldo Utama"}
                 onTopUpPress={() => setIsTopUpModalVisible(true)}
+                onTransferPress={() => router.push("/wallet")}
               />
 
               <Pressable onPress={() => router.push("/wallet")}>
@@ -422,6 +446,11 @@ export default function OverviewScreen() {
                 />
               ))}
             </View>
+          ) : isTransactionsError ? (
+            <ErrorState
+              title="Gagal memuat transaksi"
+              onRetry={() => refetchTransactions()}
+            />
           ) : recentTransactions.length === 0 ? (
             <Text className="text-sm text-[#8E8E93] font-['Nunito_600SemiBold'] py-4">
               Belum ada transaksi.
@@ -451,20 +480,35 @@ export default function OverviewScreen() {
         visible={isTopUpModalVisible}
         transparent={true}
         animationType="slide"
+        onRequestClose={() => setIsTopUpModalVisible(false)}
       >
-        <BlurView intensity={40} tint="dark" style={StyleSheet.absoluteFill} />
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          className="flex-1 justify-end"
+        >
+          <BlurView intensity={40} tint="dark" style={StyleSheet.absoluteFill} />
 
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={() => setIsTopUpModalVisible(false)}
-        />
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setIsTopUpModalVisible(false)}
+          />
 
-        <View className="absolute bottom-0 w-full bg-white rounded-t-[32px] pt-4 pb-8 px-6 shadow-xl">
-          <View className="w-12 h-1.5 bg-[#E2EAF3] rounded-full self-center mb-6" />
+          <View
+            className="w-full bg-white rounded-t-[32px] pt-4 px-6 shadow-xl"
+            style={{
+              maxHeight: "88%",
+              paddingBottom: Math.max(insets.bottom + 16, 28),
+            }}
+          >
+            <View className="w-12 h-1.5 bg-[#E2EAF3] rounded-full self-center mb-6" />
 
-          <Text className="text-[20px] font-['Nunito_800ExtraBold'] text-[#0F172A] mb-5 text-center">
-            Isi Saldo (Pemasukan)
-          </Text>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              <Text className="text-[20px] font-['Nunito_800ExtraBold'] text-[#0F172A] mb-5 text-center">
+                Isi Saldo (Pemasukan)
+              </Text>
 
           {/* Nominal Input */}
           <Text className="text-[12px] font-['Nunito_700Bold'] text-[#374151] mb-1.5 ml-1">
@@ -571,7 +615,9 @@ export default function OverviewScreen() {
               </Text>
             </LinearGradient>
           </Pressable>
-        </View>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );

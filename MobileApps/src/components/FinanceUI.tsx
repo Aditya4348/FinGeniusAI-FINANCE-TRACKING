@@ -20,7 +20,17 @@ export function Badge({ text, color = '#F2F2F7', textColor = '#000' }: { text: s
   );
 }
 
-export function GradientCard({ balance, title, onTopUpPress }: { balance: string, title: string, onTopUpPress?: () => void }) {
+export function GradientCard({
+  balance,
+  title,
+  onTopUpPress,
+  onTransferPress,
+}: {
+  balance: string;
+  title: string;
+  onTopUpPress?: () => void;
+  onTransferPress?: () => void;
+}) {
   return (
     <LinearGradient
       colors={['#075985', '#0284C7', '#38BDF8']}
@@ -67,6 +77,7 @@ export function GradientCard({ balance, title, onTopUpPress }: { balance: string
           <Text className="text-white text-[13px] font-['Nunito_700Bold'] ml-2">Isi Saldo</Text>
         </Pressable>
         <Pressable
+          onPress={onTransferPress}
           accessibilityRole="button"
           accessibilityLabel="Transfer"
           className="flex-1 min-h-12 flex-row items-center justify-center bg-white/10 border border-white/20 px-3 py-2.5 rounded-2xl active:opacity-80"
@@ -93,9 +104,9 @@ export function CapitalCard({ balance, mom }: { balance: string, mom: string }) 
         <Text className="text-white text-[17px] font-['Nunito_700Bold'] mt-0.5">{balance}</Text>
       </View>
       <View className="items-end">
-        <Text className="text-white/60 text-[12px] font-['Nunito_600SemiBold']">Pertumbuhan</Text>
+        <Text className="text-white/60 text-[12px] font-['Nunito_600SemiBold']">Total Rekening</Text>
         <View className="flex-row items-center mt-0.5">
-          <Feather name="trending-up" size={14} color="#34C759" className="mr-1" />
+          <Feather name="credit-card" size={14} color="#34C759" className="mr-1" />
           <Text className="text-[#34C759] text-[14px] font-['Nunito_700Bold']">{mom}</Text>
         </View>
       </View>
@@ -158,14 +169,27 @@ export function TransactionItem({ title, subtitle, badgeText, badgeColor, amount
       <View className="w-10 h-10 rounded-full bg-[#F2F2F7] justify-center items-center mr-4">
         <Text className="text-lg font-['Nunito_700Bold'] text-[#8E8E93]">{title.substring(0, 1)}</Text>
       </View>
-      <View className="flex-1">
+      <View className="flex-1 mr-3">
         <View className="flex-row items-center mb-1">
-          <Text className="text-base font-['Nunito_700Bold'] text-black">{title}</Text>
+          <Text
+            numberOfLines={1}
+            style={{ flexShrink: 1 }}
+            className="text-base font-['Nunito_700Bold'] text-black"
+          >
+            {title}
+          </Text>
           {badgeText && <Badge text={badgeText} color={bColor} textColor={tColor} />}
         </View>
-        <Text className="text-[13px] font-['Nunito_600SemiBold'] text-[#8E8E93]">{subtitle}</Text>
+        <Text numberOfLines={1} className="text-[13px] font-['Nunito_600SemiBold'] text-[#8E8E93]">{subtitle}</Text>
       </View>
-      <Text className="text-base font-['Nunito_700Bold'] text-black">{amount}</Text>
+      <Text
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.8}
+        className="text-base font-['Nunito_700Bold'] text-black"
+      >
+        {amount}
+      </Text>
     </View>
   );
 }

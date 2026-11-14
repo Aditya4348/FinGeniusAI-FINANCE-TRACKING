@@ -81,8 +81,9 @@ export function CustomTabBar(props: any) {
     return (
       <Pressable
         key={route.key}
+        accessibilityRole="button"
         accessibilityState={isFocused ? { selected: true } : {}}
-        accessibilityLabel={options.tabBarAccessibilityLabel}
+        accessibilityLabel={options.tabBarAccessibilityLabel || String(label)}
         testID={(options as any).tabBarTestID || options.tabBarButtonTestID}
         onPress={onPress}
         onLongPress={onLongPress}
@@ -116,6 +117,8 @@ export function CustomTabBar(props: any) {
         {/* Action Button (Add) in the center */}
         <Pressable 
           onPress={() => router.push('/ai-input')}
+          accessibilityRole="button"
+          accessibilityLabel="Tambah transaksi baru"
           style={{
             shadowColor: '#8B5CF6',
             shadowOffset: { width: 0, height: 4 },

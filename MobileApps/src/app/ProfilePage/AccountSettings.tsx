@@ -661,7 +661,7 @@ export default function AccountSettingsScreen() {
         onRequestClose={() => setModalType(null)}
       >
         <KeyboardAvoidingView 
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           className="flex-1 justify-end"
         >
           {/* Overlay backdrop */}
@@ -672,8 +672,10 @@ export default function AccountSettingsScreen() {
           />
 
           <View 
-            className="bg-white rounded-t-[32px] p-6 pb-9"
+            className="bg-white rounded-t-[32px] pt-6 px-6"
             style={{
+              maxHeight: '88%',
+              paddingBottom: Math.max(insets.bottom + 16, 28),
               shadowColor: '#000',
               shadowOffset: { width: 0, height: -4 },
               shadowOpacity: 0.1,
@@ -683,6 +685,11 @@ export default function AccountSettingsScreen() {
           >
             {/* Drag Handle */}
             <View className="w-12 h-1.5 bg-[#E2EAF3] rounded-full self-center mb-5" />
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
 
             {/* Modal Title */}
             <Text className="text-[18px] font-['Nunito_800ExtraBold'] text-[#0F172A] mb-1">
@@ -854,6 +861,7 @@ export default function AccountSettingsScreen() {
                 </Text>
               </Pressable>
             </View>
+            </ScrollView>
           </View>
         </KeyboardAvoidingView>
       </Modal>

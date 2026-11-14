@@ -239,7 +239,7 @@ export default function BottomSheetActionScreen() {
         </Pressable>
 
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={styles.keyboardContainer}
         >
           <View style={styles.bottomSheetWrapper}>
@@ -411,6 +411,54 @@ export default function BottomSheetActionScreen() {
 
                     {/* C. Pilih Kategori */}
                     <Text style={styles.fieldLabel}>Kategori</Text>
+                    {activeCategories.length === 0 ? (
+                      <View
+                        style={{
+                          backgroundColor: '#F8FAFC',
+                          borderRadius: 16,
+                          padding: 12,
+                          marginBottom: 14,
+                          borderWidth: 1,
+                          borderColor: '#E2EAF3',
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                        }}
+                      >
+                        <Text
+                          style={{
+                            flex: 1,
+                            fontSize: 12,
+                            fontFamily: 'Nunito_600SemiBold',
+                            color: '#64748B',
+                            marginRight: 8,
+                          }}
+                        >
+                          Belum ada kategori untuk tipe ini.
+                        </Text>
+                        <Pressable
+                          onPress={() => router.replace('/ProfilePage/Category')}
+                          accessibilityRole="button"
+                          accessibilityLabel="Buat kategori dulu"
+                          style={{
+                            backgroundColor: '#EFF6FF',
+                            paddingHorizontal: 12,
+                            paddingVertical: 6,
+                            borderRadius: 10,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              fontFamily: 'Nunito_700Bold',
+                              color: '#0284C7',
+                            }}
+                          >
+                            Buat Kategori
+                          </Text>
+                        </Pressable>
+                      </View>
+                    ) : (
                     <ScrollView 
                       horizontal 
                       showsHorizontalScrollIndicator={false} 
@@ -448,9 +496,58 @@ export default function BottomSheetActionScreen() {
                         })}
                       </View>
                     </ScrollView>
+                    )}
 
                     {/* D. Sumber Dana (Dompet) */}
                     <Text style={styles.fieldLabel}>Sumber Dana (Dompet)</Text>
+                    {wallets.length === 0 ? (
+                      <View
+                        style={{
+                          backgroundColor: '#FEF2F2',
+                          borderRadius: 16,
+                          padding: 12,
+                          marginBottom: 14,
+                          borderWidth: 1,
+                          borderColor: '#FECACA',
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                        }}
+                      >
+                        <Text
+                          style={{
+                            flex: 1,
+                            fontSize: 12,
+                            fontFamily: 'Nunito_600SemiBold',
+                            color: '#991B1B',
+                            marginRight: 8,
+                          }}
+                        >
+                          Belum ada dompet aktif untuk mencatat transaksi.
+                        </Text>
+                        <Pressable
+                          onPress={() => router.replace('/(tabs)/wallet')}
+                          accessibilityRole="button"
+                          accessibilityLabel="Buat dompet dulu"
+                          style={{
+                            backgroundColor: '#0284C7',
+                            paddingHorizontal: 12,
+                            paddingVertical: 6,
+                            borderRadius: 10,
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              fontFamily: 'Nunito_700Bold',
+                              color: '#FFFFFF',
+                            }}
+                          >
+                            Buat Dompet Dulu
+                          </Text>
+                        </Pressable>
+                      </View>
+                    ) : (
                     <ScrollView 
                       horizontal 
                       showsHorizontalScrollIndicator={false} 
@@ -488,6 +585,7 @@ export default function BottomSheetActionScreen() {
                         })}
                       </View>
                     </ScrollView>
+                    )}
 
                     {/* E. Catatan Opsional */}
                     <Text style={styles.fieldLabel}>Catatan (Opsional)</Text>
