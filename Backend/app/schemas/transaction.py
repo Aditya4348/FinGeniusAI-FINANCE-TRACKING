@@ -62,6 +62,16 @@ class TransactionFilter(BaseModel):
     offset: int = Field(0, ge=0)
 
 
+class CategorySpendingItem(BaseModel):
+    category_id: UUID | None = None
+    category_name: str
+    category_icon: str
+    category_color: str
+    category_bg: str
+    amount: Decimal
+    percentage: float = Field(..., ge=0.0, le=100.0)
+
+
 class TransactionSummaryResponse(BaseModel):
     total_income: Decimal
     total_expense: Decimal
@@ -69,3 +79,4 @@ class TransactionSummaryResponse(BaseModel):
     transaction_count: int
     period_start: datetime | None = None
     period_end: datetime | None = None
+    category_breakdown: list[CategorySpendingItem] = Field(default_factory=list)

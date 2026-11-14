@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -15,7 +15,7 @@ import { useRouter } from 'expo-router';
 import { BlurView } from 'expo-blur';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { GestureHandlerRootView, GestureDetector, Gesture } from 'react-native-gesture-handler';
 import Animated, {
   useSharedValue,
@@ -28,34 +28,22 @@ import Animated, {
   runOnJS,
 } from 'react-native-reanimated';
 import { useRupiahInput } from '@/hooks/useRupiahInput';
-
-// Kategori Default
-const DEFAULT_EXPENSE_CATEGORIES = [
-  { id: '1', name: 'Makanan & Minuman', icon: 'coffee', color: '#F59E0B', bg: '#FFFBEB' },
-  { id: '2', name: 'Transportasi', icon: 'navigation', color: '#3B82F6', bg: '#EFF6FF' },
-  { id: '3', name: 'Tagihan & Cicilan', icon: 'file-text', color: '#EF4444', bg: '#FEF2F2' },
-  { id: '4', name: 'Belanja Bulanan', icon: 'shopping-cart', color: '#10B981', bg: '#F0FDF4' },
-  { id: '5', name: 'Hiburan', icon: 'tv', color: '#8B5CF6', bg: '#F3E8FF' },
-  { id: '6', name: 'Kopi & Nongkrong', icon: 'smile', color: '#A855F7', bg: '#FAF5FF' },
-];
-
-const DEFAULT_INCOME_CATEGORIES = [
-  { id: '7', name: 'Gaji Pokok', icon: 'briefcase', color: '#10B981', bg: '#F0FDF4' },
-  { id: '8', name: 'Investasi & Bunga', icon: 'trending-up', color: '#3B82F6', bg: '#EFF6FF' },
-  { id: '9', name: 'Hadiah / Bonus', icon: 'gift', color: '#F59E0B', bg: '#FFFBEB' },
-];
-
-const DEFAULT_WALLETS = [
-  { id: 'w1', name: 'Tunai', icon: 'dollar-sign' },
-  { id: 'w2', name: 'BCA', icon: 'credit-card' },
-  { id: 'w3', name: 'DANA', icon: 'smartphone' },
-  { id: 'w4', name: 'Gopay', icon: 'smartphone' },
-  { id: 'w5', name: 'Mandiri', icon: 'credit-card' },
-];
+import { walletService, WALLETS_QUERY_KEY } from '@/services/wallet.service';
+import { categoryService, CATEGORIES_QUERY_KEY } from '@/services/category.service';
+import {
+  transactionService,
+  TRANSACTIONS_QUERY_KEY,
+  TRANSACTIONS_SUMMARY_QUERY_KEY,
+} from '@/services/transaction.service';
+import { BUDGET_STATUS_QUERY_KEY } from '@/services/budget.service';
+import { CategoryResponse } from '@/types/category';
+import { WalletResponse } from '@/types/wallet';
+import { TransactionCreate } from '@/types/transaction';
 
 export default function BottomSheetActionScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const queryClient = useQueryClient();
 
   // Mode Tab: 'catat' | 'scan'
   const [activeTab, setActiveTab] = useState<'catat' | 'scan'>('catat');
@@ -64,13 +52,41 @@ export default function BottomSheetActionScreen() {
   const [type, setType] = useState<'expense' | 'income'>('expense');
   const amountInput = useRupiahInput('');
   const [note, setNote] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<any>(DEFAULT_EXPENSE_CATEGORIES[0]);
-  const [selectedWallet, setSelectedWallet] = useState<any>(DEFAULT_WALLETS[0]);
+  const [selectedCategory, setSelectedCategory] = useState<CategoryResponse | null>(null);
+  const [selectedWallet, setSelectedWallet] = useState<WalletResponse | null>(null);
 
-  // Categories & Wallets from Storage
-  const [expenseCategories, setExpenseCategories] = useState(DEFAULT_EXPENSE_CATEGORIES);
-  const [incomeCategories, setIncomeCategories] = useState(DEFAULT_INCOME_CATEGORIES);
-  const [wallets, setWallets] = useState(DEFAULT_WALLETS);
+  const { data: walletSummary } = useQuery({
+    queryKey: WALLETS_QUERY_KEY,
+    queryFn: walletService.getWallets,
+  });
+
+  const { data: allCategories = [] } = useQuery({
+    queryKey: CATEGORIES_QUERY_KEY,
+    queryFn: () => categoryService.getCategories(),
+  });
+
+  const wallets = useMemo(() => walletSummary?.wallets ?? [], [walletSummary]);
+  const expenseCategories = useMemo(
+    () => allCategories.filter((c) => c.type === 'expense'),
+    [allCategories]
+  );
+  const incomeCategories = useMemo(
+    () => allCategories.filter((c) => c.type === 'income'),
+    [allCategories]
+  );
+
+  useEffect(() => {
+    if (wallets.length > 0 && (!selectedWallet || !wallets.some((w) => w.id === selectedWallet.id))) {
+      setSelectedWallet(wallets[0]);
+    }
+  }, [wallets, selectedWallet]);
+
+  useEffect(() => {
+    const list = type === 'expense' ? expenseCategories : incomeCategories;
+    if (list.length > 0 && (!selectedCategory || !list.some((c) => c.id === selectedCategory.id))) {
+      setSelectedCategory(list[0]);
+    }
+  }, [type, expenseCategories, incomeCategories, selectedCategory]);
 
   // Scanner State
   const [isScanning, setIsScanning] = useState(false);
@@ -121,32 +137,6 @@ export default function BottomSheetActionScreen() {
     transform: [{ translateY: laserY.value }],
   }));
 
-  // Load custom categories & wallets
-  useEffect(() => {
-    loadInitialData();
-  }, []);
-
-  const loadInitialData = async () => {
-    try {
-      const storedExp = await AsyncStorage.getItem('expense_categories');
-      if (storedExp) setExpenseCategories(JSON.parse(storedExp));
-
-      const storedInc = await AsyncStorage.getItem('income_categories');
-      if (storedInc) setIncomeCategories(JSON.parse(storedInc));
-
-      const storedWallets = await AsyncStorage.getItem('user_wallets');
-      if (storedWallets) {
-        const parsed = JSON.parse(storedWallets);
-        if (parsed.length > 0) {
-          setWallets(parsed);
-          setSelectedWallet(parsed[0]);
-        }
-      }
-    } catch (e) {
-      console.log('Error loading initial data', e);
-    }
-  };
-
   // Tanggal Hari Ini Otomatis
   const getTodayFormatted = () => {
     const now = new Date();
@@ -159,9 +149,9 @@ export default function BottomSheetActionScreen() {
   const handleTypeChange = (newType: 'expense' | 'income') => {
     setType(newType);
     if (newType === 'expense') {
-      setSelectedCategory(expenseCategories[0] || DEFAULT_EXPENSE_CATEGORIES[0]);
+      setSelectedCategory(expenseCategories[0] || null);
     } else {
-      setSelectedCategory(incomeCategories[0] || DEFAULT_INCOME_CATEGORIES[0]);
+      setSelectedCategory(incomeCategories[0] || null);
     }
   };
 
@@ -172,38 +162,51 @@ export default function BottomSheetActionScreen() {
     amountInput.onChangeText(updated.toString());
   };
 
+  const createTxMutation = useMutation({
+    mutationFn: (payload: TransactionCreate) => transactionService.create(payload),
+    onSuccess: (createdTx) => {
+      queryClient.invalidateQueries({ queryKey: WALLETS_QUERY_KEY });
+      queryClient.invalidateQueries({ queryKey: TRANSACTIONS_QUERY_KEY });
+      queryClient.invalidateQueries({ queryKey: TRANSACTIONS_SUMMARY_QUERY_KEY });
+      queryClient.invalidateQueries({ queryKey: BUDGET_STATUS_QUERY_KEY });
+      Alert.alert(
+        'Berhasil! 🎉',
+        `${createdTx.title} sebesar Rp ${Math.round(Number(createdTx.amount)).toLocaleString('id-ID')} berhasil dicatat.`
+      );
+      router.back();
+    },
+    onError: (err: Error) => {
+      Alert.alert('Gagal', err.message || 'Gagal menyimpan transaksi.');
+    },
+  });
+
   // Simpan Transaksi Manual
-  const handleSaveTransaction = async () => {
+  const handleSaveTransaction = () => {
     if (!amountInput.rawValue || parseInt(amountInput.rawValue, 10) <= 0) {
       Alert.alert('Perhatian', 'Silakan masukkan jumlah transaksi.');
       return;
     }
 
-    try {
-      const numericAmount = parseInt(amountInput.rawValue, 10);
-      const newTx = {
-        id: Date.now().toString(),
-        title: note.trim() || selectedCategory.name,
-        category: selectedCategory.name,
-        amount: (type === 'expense' ? '-Rp ' : '+Rp ') + numericAmount.toLocaleString('id-ID'),
-        type,
-        date: `Hari Ini, ${new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`,
-        wallet: selectedWallet.name,
-        icon: selectedCategory.icon,
-        color: selectedCategory.color,
-        bg: selectedCategory.bg,
-      };
-
-      // Simpan ke riwayat transaksi
-      const storedTx = await AsyncStorage.getItem('user_transactions');
-      const txList = storedTx ? JSON.parse(storedTx) : [];
-      await AsyncStorage.setItem('user_transactions', JSON.stringify([newTx, ...txList]));
-
-      Alert.alert('Berhasil! 🎉', `${selectedCategory.name} sebesar Rp ${numericAmount.toLocaleString('id-ID')} berhasil dicatat.`);
-      router.back();
-    } catch (e) {
-      Alert.alert('Error', 'Gagal menyimpan transaksi.');
+    if (!selectedWallet) {
+      Alert.alert('Perhatian', 'Silakan pilih dompet terlebih dahulu.');
+      return;
     }
+
+    const numericAmount = parseInt(amountInput.rawValue, 10);
+    const title =
+      note.trim() ||
+      selectedCategory?.name ||
+      (type === 'expense' ? 'Pengeluaran' : 'Pemasukan');
+
+    createTxMutation.mutate({
+      wallet_id: selectedWallet.id,
+      category_id: selectedCategory?.id ?? null,
+      amount: numericAmount,
+      type,
+      title,
+      note: note.trim() || null,
+      source: 'manual',
+    });
   };
 
   // Simulasi Scan Nota AI
@@ -214,7 +217,10 @@ export default function BottomSheetActionScreen() {
       amountInput.onChangeText('48500');
       setNote('Indomaret - Belanja Harian');
       setType('expense');
-      const foundCat = expenseCategories.find((c) => c.name.includes('Belanja')) || expenseCategories[0];
+      const foundCat =
+        expenseCategories.find((c) => c.name.includes('Belanja')) ||
+        expenseCategories[0] ||
+        null;
       setSelectedCategory(foundCat);
       setActiveTab('catat');
 
@@ -422,7 +428,7 @@ export default function BottomSheetActionScreen() {
                               style={[
                                 styles.categoryChip,
                                 {
-                                  backgroundColor: isSelected ? cat.bg : '#F8FAFC',
+                                  backgroundColor: isSelected ? cat.bg_color : '#F8FAFC',
                                   borderColor: isSelected ? cat.color : '#E2EAF3',
                                   borderWidth: isSelected ? 2 : 1,
                                 },
@@ -510,13 +516,18 @@ export default function BottomSheetActionScreen() {
                       style={[
                         styles.saveButton,
                         {
-                          backgroundColor: amountInput.rawValue ? '#0284C7' : '#94A3B8',
+                          backgroundColor:
+                            amountInput.rawValue && selectedWallet && !createTxMutation.isPending
+                              ? '#0284C7'
+                              : '#94A3B8',
                         },
                       ]}
-                      disabled={!amountInput.rawValue}
+                      disabled={!amountInput.rawValue || !selectedWallet || createTxMutation.isPending}
                     >
                       <Feather name="check" size={18} color="#FFFFFF" />
-                      <Text style={styles.saveButtonText}>Simpan Transaksi</Text>
+                      <Text style={styles.saveButtonText}>
+                        {createTxMutation.isPending ? 'Menyimpan...' : 'Simpan Transaksi'}
+                      </Text>
                     </Pressable>
 
                     <View style={{ height: 20 }} />
@@ -943,7 +954,11 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   scanLoadingOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     backgroundColor: 'rgba(15, 23, 42, 0.85)',
     justifyContent: 'center',
     alignItems: 'center',

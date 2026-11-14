@@ -1,82 +1,58 @@
-import { View, Text, ScrollView, Pressable, FlatList, RefreshControl } from "react-native";
+import { View, Text, ScrollView, Pressable, FlatList, RefreshControl, ActivityIndicator } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Feather, Ionicons } from "@expo/vector-icons";
+import { Feather } from "@expo/vector-icons";
 import { useState, useCallback } from "react";
 import AnalyticsScreen from "@/components/AnalyticsScreen";
 import { useAuth } from "@/context/AuthContext";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  transactionService,
+  TRANSACTIONS_QUERY_KEY,
+  TRANSACTIONS_SUMMARY_QUERY_KEY,
+} from "@/services/transaction.service";
+import { TransactionResponse, TransactionType } from "@/types/transaction";
 
 type HistoryTab = "riwayat" | "analisis";
 
-// Dummy Data
-const TRANSACTIONS = [
-  {
-    id: "1",
-    title: "Makan Siang (Sate Ayam)",
-    category: "Makanan",
-    amount: "-Rp 25.000",
-    type: "expense",
-    date: "Hari Ini, 12:30",
-    icon: "fast-food-outline",
-    color: "#EA580C",
-    bg: "#FFF4ED",
-  },
-  {
-    id: "2",
-    title: "Top up DANA",
-    category: "Transfer",
-    amount: "+Rp 500.000",
-    type: "income",
-    date: "Hari Ini, 09:15",
-    icon: "wallet-outline",
-    color: "#059669",
-    bg: "#ECFDF3",
-  },
-  {
-    id: "3",
-    title: "Netflix Subscription",
-    category: "Hiburan",
-    amount: "-Rp 153.000",
-    type: "expense",
-    date: "Kemarin, 19:00",
-    icon: "tv-outline",
-    color: "#8B5CF6",
-    bg: "#F5F3FF",
-  },
-  {
-    id: "4",
-    title: "Gojek ke Kantor",
-    category: "Transportasi",
-    amount: "-Rp 18.000",
-    type: "expense",
-    date: "Kemarin, 08:00",
-    icon: "car-outline",
-    color: "#0284C7",
-    bg: "#EFF8FF",
-  },
-  {
-    id: "5",
-    title: "Gaji Bulanan",
-    category: "Pemasukan",
-    amount: "+Rp 8.500.000",
-    type: "income",
-    date: "23 Agustus 2026",
-    icon: "cash-outline",
-    color: "#059669",
-    bg: "#ECFDF3",
-  },
-  {
-    id: "6",
-    title: "Beli Kopi",
-    category: "Makanan",
-    amount: "-Rp 22.000",
-    type: "expense",
-    date: "23 Agustus 2026",
-    icon: "cafe-outline",
-    color: "#EA580C",
-    bg: "#FFF4ED",
-  },
-];
+function formatTxDate(isoDate: string): string {
+  const date = new Date(isoDate);
+  const now = new Date();
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+
+  const timeStr = date.toLocaleTimeString("id-ID", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+  if (
+    date.getDate() === now.getDate() &&
+    date.getMonth() === now.getMonth() &&
+    date.getFullYear() === now.getFullYear()
+  ) {
+    return `Hari Ini, ${timeStr}`;
+  }
+
+  if (
+    date.getDate() === yesterday.getDate() &&
+    date.getMonth() === yesterday.getMonth() &&
+    date.getFullYear() === yesterday.getFullYear()
+  ) {
+    return `Kemarin, ${timeStr}`;
+  }
+
+  return date.toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+}
+
+function formatAmount(amount: string | number, type: TransactionType): string {
+  const num = Math.round(Number(amount || 0));
+  const prefix = type === "income" ? "+Rp " : "-Rp ";
+  return `${prefix}${num.toLocaleString("id-ID")}`;
+}
 
 export default function HistoryScreen() {
   const insets = useSafeAreaInsets();
@@ -86,87 +62,114 @@ export default function HistoryScreen() {
   const [activeTab, setActiveTab] = useState<HistoryTab>("riwayat");
   const [filter, setFilter] = useState<"semua" | "masuk" | "keluar">("semua");
 
+  const apiTypeFilter: TransactionType | undefined =
+    filter === "masuk" ? "income" : filter === "keluar" ? "expense" : undefined;
+
+  const {
+    data: transactions = [],
+    isLoading,
+    refetch,
+  } = useQuery({
+    queryKey: [...TRANSACTIONS_QUERY_KEY, { type: apiTypeFilter ?? "all" }],
+    queryFn: () =>
+      transactionService.list({
+        type: apiTypeFilter,
+        limit: 100,
+      }),
+  });
+
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
       await Promise.all([
         refetchUser(),
-        queryClient.invalidateQueries(),
+        refetch(),
+        queryClient.invalidateQueries({ queryKey: TRANSACTIONS_SUMMARY_QUERY_KEY }),
       ]);
     } catch (err) {
       console.warn("Gagal me-refresh riwayat:", err);
     } finally {
       setRefreshing(false);
     }
-  }, [refetchUser, queryClient]);
+  }, [refetchUser, refetch, queryClient]);
 
-  const filteredData = TRANSACTIONS.filter((t) => {
-    if (filter === "semua") return true;
-    if (filter === "masuk") return t.type === "income";
-    if (filter === "keluar") return t.type === "expense";
-    return true;
-  });
+  const renderTransaction = ({ item }: { item: TransactionResponse }) => {
+    const isIncome = item.type === "income";
+    const color =
+      item.category_color || (isIncome ? "#059669" : "#EA580C");
+    const bg =
+      item.category_bg || (isIncome ? "#ECFDF3" : "#FFF4ED");
+    const iconName =
+      item.category_icon || (isIncome ? "arrow-down-left" : "tag");
+    const categoryLabel =
+      item.category_name || (isIncome ? "Pemasukan" : item.type === "transfer" ? "Transfer" : "Lainnya");
 
-  const renderTransaction = ({ item }: { item: (typeof TRANSACTIONS)[0] }) => (
-    <View
-      className="flex-row items-center mb-3 bg-white px-3.5 py-3.5 rounded-2xl border border-[#EEF2F6]"
-      style={{
-        shadowColor: "#000",
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.04,
-        shadowRadius: 6,
-        elevation: 1,
-      }}
-    >
+    return (
       <View
-        className="w-11 h-11 rounded-2xl items-center justify-center mr-3"
-        style={{ backgroundColor: item.bg }}
+        className="flex-row items-center mb-3 bg-white px-3.5 py-3.5 rounded-2xl border border-[#EEF2F6]"
+        style={{
+          shadowColor: "#000",
+          shadowOffset: { width: 0, height: 1 },
+          shadowOpacity: 0.04,
+          shadowRadius: 6,
+          elevation: 1,
+        }}
       >
-        <Ionicons name={item.icon as any} size={20} color={item.color} />
-      </View>
-
-      <View className="flex-1 mr-2">
-        <Text
-          className="text-[14px] font-['Nunito_800ExtraBold'] text-[#172033] mb-1"
-          numberOfLines={1}
+        <View
+          className="w-11 h-11 rounded-2xl items-center justify-center mr-3"
+          style={{ backgroundColor: bg }}
         >
-          {item.title}
-        </Text>
-        <View className="flex-row items-center">
-          <View
-            className="rounded-md px-1.5 py-0.5 mr-1.5"
-            style={{ backgroundColor: item.bg }}
-          >
-            <Text
-              className="text-[10px] font-['Nunito_700Bold']"
-              style={{ color: item.color }}
-              numberOfLines={1}
-            >
-              {item.category}
-            </Text>
-          </View>
-          <Feather name="clock" size={11} color="#94A3B8" />
+          <Feather name={iconName as any} size={20} color={color} />
+        </View>
+
+        <View className="flex-1 mr-2">
           <Text
-            className="text-[11px] font-['Nunito_600SemiBold'] text-[#8490A3] ml-1 flex-shrink"
+            className="text-[14px] font-['Nunito_800ExtraBold'] text-[#172033] mb-1"
             numberOfLines={1}
           >
-            {item.date}
+            {item.title}
           </Text>
+          <View className="flex-row items-center">
+            <View
+              className="rounded-md px-1.5 py-0.5 mr-1.5"
+              style={{ backgroundColor: bg }}
+            >
+              <Text
+                className="text-[10px] font-['Nunito_700Bold']"
+                style={{ color }}
+                numberOfLines={1}
+              >
+                {categoryLabel}
+              </Text>
+            </View>
+            <Feather name="clock" size={11} color="#94A3B8" />
+            <Text
+              className="text-[11px] font-['Nunito_600SemiBold'] text-[#8490A3] ml-1 flex-shrink"
+              numberOfLines={1}
+            >
+              {formatTxDate(item.transaction_date)}
+            </Text>
+          </View>
+        </View>
+
+        <View className="items-end">
+          <Text
+            className={`text-[13px] font-['Nunito_800ExtraBold'] ${isIncome ? "text-[#059669]" : "text-[#172033]"}`}
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.85}
+          >
+            {formatAmount(item.amount, item.type)}
+          </Text>
+          {item.wallet_name ? (
+            <Text className="text-[10px] font-['Nunito_600SemiBold'] text-[#94A3B8] mt-0.5">
+              {item.wallet_name}
+            </Text>
+          ) : null}
         </View>
       </View>
-
-      <View className="items-end">
-        <Text
-          className={`text-[13px] font-['Nunito_800ExtraBold'] ${item.type === "income" ? "text-[#059669]" : "text-[#172033]"}`}
-          numberOfLines={1}
-          adjustsFontSizeToFit
-          minimumFontScale={0.85}
-        >
-          {item.amount}
-        </Text>
-      </View>
-    </View>
-  );
+    );
+  };
 
   return (
     <View
@@ -286,9 +289,22 @@ export default function HistoryScreen() {
 
           {/* Transaction List */}
           <FlatList
-            data={filteredData}
+            data={transactions}
             keyExtractor={(item) => item.id}
             renderItem={renderTransaction}
+            ListEmptyComponent={
+              isLoading ? (
+                <View className="py-12 items-center">
+                  <ActivityIndicator size="small" color="#0284C7" />
+                </View>
+              ) : (
+                <View className="py-12 items-center">
+                  <Text className="text-[14px] font-['Nunito_600SemiBold'] text-[#64748B]">
+                    Belum ada transaksi pada filter ini.
+                  </Text>
+                </View>
+              )
+            }
             contentContainerStyle={{
               paddingHorizontal: 24,
               paddingTop: 16,

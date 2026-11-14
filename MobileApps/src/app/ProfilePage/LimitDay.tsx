@@ -1,12 +1,18 @@
-import { View, Text, ScrollView, Pressable, Switch, TextInput, RefreshControl } from 'react-native';
+import { View, Text, ScrollView, Pressable, Switch, TextInput, RefreshControl, Alert } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather, Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { useRupiahInput } from '@/hooks/useRupiahInput';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '@/context/AuthContext';
-import { useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  budgetService,
+  BUDGET_QUERY_KEY,
+  BUDGET_STATUS_QUERY_KEY,
+} from '@/services/budget.service';
+import { BudgetSettingUpdate } from '@/types/budget';
 
 export default function LimitDayScreen() {
   const insets = useSafeAreaInsets();
@@ -15,7 +21,7 @@ export default function LimitDayScreen() {
   const queryClient = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
   
-  // State Prototype
+  // State Form
   const [isLimitEnabled, setIsLimitEnabled] = useState(true);
   const limitInput = useRupiahInput('100000'); 
   
@@ -24,24 +30,83 @@ export default function LimitDayScreen() {
   const [warnAt100, setWarnAt100] = useState(true);
   const [strictMode, setStrictMode] = useState(false);
 
+  const { data: budgetSetting, refetch: refetchSetting } = useQuery({
+    queryKey: BUDGET_QUERY_KEY,
+    queryFn: budgetService.getSetting,
+  });
+
+  const { data: budgetStatus, refetch: refetchStatus } = useQuery({
+    queryKey: BUDGET_STATUS_QUERY_KEY,
+    queryFn: budgetService.getStatus,
+  });
+
+  useEffect(() => {
+    if (!budgetSetting) return;
+    setIsLimitEnabled(budgetSetting.is_limit_enabled);
+    limitInput.onChangeText(String(Math.round(Number(budgetSetting.daily_limit_amount || 0))));
+    setWarnAt80(budgetSetting.warn_at_80);
+    setWarnAt100(budgetSetting.warn_at_100);
+    setStrictMode(budgetSetting.strict_mode);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [budgetSetting]);
+
+  const updateMutation = useMutation({
+    mutationFn: (payload: BudgetSettingUpdate) => budgetService.updateSetting(payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: BUDGET_QUERY_KEY });
+      queryClient.invalidateQueries({ queryKey: BUDGET_STATUS_QUERY_KEY });
+    },
+    onError: (err: Error) => {
+      Alert.alert('Gagal', err.message || 'Gagal menyimpan pengaturan batas harian.');
+    },
+  });
+
+  const handleToggleLimitEnabled = (value: boolean) => {
+    setIsLimitEnabled(value);
+    updateMutation.mutate({ is_limit_enabled: value });
+  };
+
+  const handleSave = () => {
+    const numericLimit = limitInput.rawValue ? parseInt(limitInput.rawValue, 10) : 0;
+    if (numericLimit < 0) {
+      Alert.alert('Perhatian', 'Nominal batas harian tidak valid.');
+      return;
+    }
+
+    updateMutation.mutate(
+      {
+        is_limit_enabled: isLimitEnabled,
+        daily_limit_amount: numericLimit,
+        warn_at_80: warnAt80,
+        warn_at_100: warnAt100,
+        strict_mode: strictMode,
+      },
+      {
+        onSuccess: () => {
+          Alert.alert('Berhasil', 'Pengaturan batas harian berhasil disimpan.');
+        },
+      },
+    );
+  };
+
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
       await Promise.all([
         refetchUser(),
-        queryClient.invalidateQueries(),
+        refetchSetting(),
+        refetchStatus(),
       ]);
     } catch (err) {
       console.warn("Gagal me-refresh batas harian:", err);
     } finally {
       setRefreshing(false);
     }
-  }, [refetchUser, queryClient]);
+  }, [refetchUser, refetchSetting, refetchStatus]);
 
-  // Simulasi Visual Progress (Untuk UI Prototype)
-  const simulatedUsed = 75000;
-  const limitValue = limitInput.rawValue ? parseInt(limitInput.rawValue, 10) : 100000;
-  const percentage = Math.min((simulatedUsed / limitValue) * 100, 100) || 0;
+  const spentToday = Number(budgetStatus?.spent_today ?? 0);
+  const limitValue = limitInput.rawValue ? parseInt(limitInput.rawValue, 10) : Number(budgetStatus?.daily_limit ?? 100000);
+  const percentage = limitValue > 0 ? Math.min((spentToday / limitValue) * 100, 100) : 0;
   
   // Logika Warna Progress Bar
   let progressColor = '#10B981'; // Hijau
@@ -90,7 +155,7 @@ export default function LimitDayScreen() {
           </View>
           <Switch 
             value={isLimitEnabled} 
-            onValueChange={setIsLimitEnabled} 
+            onValueChange={handleToggleLimitEnabled} 
             trackColor={{ false: '#E2EAF3', true: '#3B82F6' }}
             thumbColor={'#ffffff'}
           />
@@ -121,7 +186,7 @@ export default function LimitDayScreen() {
                 <View>
                   <Text className="text-[13px] font-['Nunito_600SemiBold'] text-[#64748B] mb-1">Terpakai Hari Ini</Text>
                   <Text className="text-[24px] font-['Nunito_800ExtraBold'] text-[#0F172A]">
-                    Rp {simulatedUsed.toLocaleString('id-ID')}
+                    Rp {Math.round(spentToday).toLocaleString('id-ID')}
                   </Text>
                 </View>
                 <View className={`px-2.5 py-1 rounded-lg ${percentage >= 80 ? 'bg-[#FEF2F2]' : 'bg-[#F0FDF4]'}`}>
@@ -139,8 +204,14 @@ export default function LimitDayScreen() {
                 />
               </View>
               <Text className="text-[12px] font-['Nunito_600SemiBold'] text-[#94A3B8] mt-3 text-right">
-                Sisa: Rp {(Math.max(limitValue - simulatedUsed, 0)).toLocaleString('id-ID')}
+                Sisa: Rp {Math.round(Math.max(limitValue - spentToday, 0)).toLocaleString('id-ID')}
               </Text>
+              {budgetStatus?.recommended_daily_budget != null && (
+                <Text className="text-[11px] font-['Nunito_600SemiBold'] text-[#64748B] mt-1 text-right">
+                  Saran harian ({budgetStatus.days_until_next_payday} hari ke gajian): Rp{' '}
+                  {Math.round(Number(budgetStatus.recommended_daily_budget)).toLocaleString('id-ID')}
+                </Text>
+              )}
             </View>
 
             {/* Pengaturan Peringatan */}
@@ -192,7 +263,11 @@ export default function LimitDayScreen() {
             </View>
 
             {/* Tombol Simpan */}
-            <Pressable>
+            <Pressable
+              onPress={handleSave}
+              disabled={updateMutation.isPending}
+              style={{ opacity: updateMutation.isPending ? 0.7 : 1 }}
+            >
               <LinearGradient
                 colors={['#0369A1', '#0284C7']}
                 start={{ x: 0, y: 0 }}
@@ -200,7 +275,7 @@ export default function LimitDayScreen() {
                 className="rounded-2xl h-[56px] items-center justify-center"
               >
                 <Text className="text-white text-[16px] font-['Nunito_800ExtraBold']">
-                  Simpan Pengaturan
+                  {updateMutation.isPending ? 'Menyimpan...' : 'Simpan Pengaturan'}
                 </Text>
               </LinearGradient>
             </Pressable>
