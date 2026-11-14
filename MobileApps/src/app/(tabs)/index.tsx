@@ -26,6 +26,13 @@ import { LinearGradient } from "expo-linear-gradient";
 import { useAuth } from "@/context/AuthContext";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { walletService, WALLETS_QUERY_KEY } from "@/services/wallet.service";
+import {
+  transactionService,
+  TRANSACTIONS_QUERY_KEY,
+  TRANSACTIONS_SUMMARY_QUERY_KEY,
+} from "@/services/transaction.service";
+import { budgetService, BUDGET_STATUS_QUERY_KEY } from "@/services/budget.service";
+import { TransactionResponse } from "@/types/transaction";
 
 const DEFAULT_AVATAR_URI = "https://i.pravatar.cc/150?img=11";
 
@@ -46,6 +53,34 @@ function resolveWalletIcon(icon: string): any {
 function formatRupiah(amount: string | number): string {
   const num = Number(amount || 0);
   return `Rp ${Math.round(num).toLocaleString("id-ID")}`;
+}
+
+function formatTxTime(isoDate: string): string {
+  const date = new Date(isoDate);
+  const now = new Date();
+  const isToday =
+    date.getDate() === now.getDate() &&
+    date.getMonth() === now.getMonth() &&
+    date.getFullYear() === now.getFullYear();
+
+  const timeStr = date.toLocaleTimeString("id-ID", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  if (isToday) {
+    return `Hari ini ${timeStr}`;
+  }
+  const dateStr = date.toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "short",
+  });
+  return `${dateStr} ${timeStr}`;
+}
+
+function resolveBadgeColor(tx: TransactionResponse): string {
+  if (tx.type === "income") return "green";
+  if (tx.type === "transfer") return "blue";
+  return "purple";
 }
 
 export default function OverviewScreen() {
@@ -70,6 +105,16 @@ export default function OverviewScreen() {
     queryFn: walletService.getWallets,
   });
 
+  const { data: budgetStatus, refetch: refetchBudgetStatus } = useQuery({
+    queryKey: BUDGET_STATUS_QUERY_KEY,
+    queryFn: budgetService.getStatus,
+  });
+
+  const { data: recentTransactions = [], refetch: refetchTransactions } = useQuery({
+    queryKey: [...TRANSACTIONS_QUERY_KEY, { limit: 5 }],
+    queryFn: () => transactionService.list({ limit: 5 }),
+  });
+
   const wallets = walletSummary?.wallets ?? [];
   const totalBalance = Number(walletSummary?.total_balance ?? 0);
   const primaryWallet = wallets[0];
@@ -91,6 +136,9 @@ export default function OverviewScreen() {
       walletService.topUpWallet(id, { amount, note: note || null }),
     onSuccess: (updatedWallet, variables) => {
       queryClient.invalidateQueries({ queryKey: WALLETS_QUERY_KEY });
+      queryClient.invalidateQueries({ queryKey: TRANSACTIONS_QUERY_KEY });
+      queryClient.invalidateQueries({ queryKey: TRANSACTIONS_SUMMARY_QUERY_KEY });
+      queryClient.invalidateQueries({ queryKey: BUDGET_STATUS_QUERY_KEY });
       Alert.alert(
         "Berhasil!",
         `Rp ${variables.amount.toLocaleString("id-ID")} berhasil ditambahkan ke ${updatedWallet.name}.`,
@@ -172,13 +220,18 @@ export default function OverviewScreen() {
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await Promise.all([refetchUser(), refetchWallets()]);
+      await Promise.all([
+        refetchUser(),
+        refetchWallets(),
+        refetchBudgetStatus(),
+        refetchTransactions(),
+      ]);
     } catch (err) {
       console.warn("Gagal me-refresh beranda:", err);
     } finally {
       setRefreshing(false);
     }
-  }, [refetchUser, refetchWallets]);
+  }, [refetchUser, refetchWallets, refetchBudgetStatus, refetchTransactions]);
 
   return (
     <View className="flex-1 bg-[#F9FAFB]">
@@ -237,9 +290,9 @@ export default function OverviewScreen() {
         <View className="mb-6">
           <Pressable onPress={() => router.push("/ProfilePage/LimitDay")}>
             <DailyBudgetCard
-              remaining={censor("Rp 45.000")}
-              total={censor("Rp 100.000")}
-              percentage={45}
+              remaining={censor(formatRupiah(budgetStatus?.remaining_today ?? 0))}
+              total={censor(formatRupiah(budgetStatus?.daily_limit ?? 0))}
+              percentage={Math.round(budgetStatus?.percentage_used ?? 0)}
             />
           </Pressable>
 
@@ -314,34 +367,24 @@ export default function OverviewScreen() {
             Transaksi Terakhir
           </Text>
 
-          <TransactionItem
-            title="Bibit Reksadana"
-            subtitle="Hari ini 13:30"
-            badgeText="BCA"
-            badgeColor="blue"
-            amount={censorTx("-Rp 500.000")}
-          />
-          <TransactionItem
-            title="Netflix"
-            subtitle="27 Jun 10:30"
-            badgeText="Gopay"
-            badgeColor="purple"
-            amount={censorTx("-Rp 186.000")}
-          />
-          <TransactionItem
-            title="Budi Santoso"
-            subtitle="26 Jun 20:30"
-            badgeText="Mandiri"
-            badgeColor="yellow"
-            amount={censorTx("+Rp 150.000")}
-          />
-          <TransactionItem
-            title="Indomaret"
-            subtitle="26 Jun 18:30"
-            badgeText="Tunai"
-            badgeColor="green"
-            amount={censorTx("-Rp 75.000")}
-          />
+          {recentTransactions.length === 0 ? (
+            <Text className="text-sm text-[#8E8E93] font-['Nunito_600SemiBold'] py-4">
+              Belum ada transaksi.
+            </Text>
+          ) : (
+            recentTransactions.map((tx) => (
+              <TransactionItem
+                key={tx.id}
+                title={tx.title}
+                subtitle={formatTxTime(tx.transaction_date)}
+                badgeText={tx.wallet_name ?? undefined}
+                badgeColor={resolveBadgeColor(tx)}
+                amount={censorTx(
+                  `${tx.type === "income" ? "+" : "-"}${formatRupiah(tx.amount)}`,
+                )}
+              />
+            ))
+          )}
         </View>
 
         {/* Bottom Padding for TabBar */}
