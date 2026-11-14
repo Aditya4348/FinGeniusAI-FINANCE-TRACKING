@@ -2,10 +2,19 @@ from uuid import UUID
 from datetime import datetime
 from decimal import Decimal
 from typing import Literal
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_validator
 
 
 WalletType = Literal["Bank", "E-Wallet", "Cash", "Investment", "Other"]
+
+
+def _validate_non_blank_name(v: str | None) -> str | None:
+    if v is None:
+        return None
+    stripped = v.strip()
+    if not stripped:
+        raise ValueError("Nama dompet tidak boleh kosong atau hanya berisi spasi")
+    return stripped
 
 
 class WalletBase(BaseModel):
@@ -15,6 +24,13 @@ class WalletBase(BaseModel):
     icon: str = Field("credit-card", max_length=50, description="Ikon dompet untuk UI")
     color_primary: str = Field("#005AAA", max_length=20, description="Warna gradient primer")
     color_secondary: str = Field("#003B73", max_length=20, description="Warna gradient sekunder")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str) -> str:
+        result = _validate_non_blank_name(v)
+        assert result is not None
+        return result
 
 
 class WalletCreate(WalletBase):
@@ -29,6 +45,11 @@ class WalletUpdate(BaseModel):
     color_primary: str | None = None
     color_secondary: str | None = None
     is_active: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: str | None) -> str | None:
+        return _validate_non_blank_name(v)
 
 
 class WalletTopUp(BaseModel):
