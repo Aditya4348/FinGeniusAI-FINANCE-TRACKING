@@ -8,7 +8,6 @@ import {
   Alert,
   StyleSheet,
   RefreshControl,
-  ActivityIndicator,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
@@ -20,6 +19,7 @@ import { useAuth } from "@/context/AuthContext";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { walletService, WALLETS_QUERY_KEY } from "@/services/wallet.service";
 import { WalletResponse, WalletType } from "@/types/wallet";
+import { SkeletonBox } from "@/components/Skeleton";
 
 const WALLET_ICON_MAP: Record<string, string> = {
   "credit-card": "credit-card-outline",
@@ -319,43 +319,57 @@ export default function WalletScreen() {
           <Text className="text-[14px] font-['Nunito_600SemiBold'] text-[#64748B] mb-2">
             Total Aset Bersih
           </Text>
-          <View className="flex-row items-baseline mb-5">
-            <Text className="text-[20px] font-['Nunito_800ExtraBold'] text-[#0F172A] mr-1">
-              Rp
-            </Text>
-            <Text className="text-[36px] font-['Nunito_800ExtraBold'] text-[#0F172A] tracking-tight">
-              {Math.round(totalBalance).toLocaleString("id-ID")}
-            </Text>
-          </View>
+          {isLoading ? (
+            <>
+              <SkeletonBox
+                width="65%"
+                height={38}
+                borderRadius={10}
+                style={{ marginBottom: 20 }}
+              />
+              <SkeletonBox width="100%" height={12} borderRadius={6} />
+            </>
+          ) : (
+            <>
+              <View className="flex-row items-baseline mb-5">
+                <Text className="text-[20px] font-['Nunito_800ExtraBold'] text-[#0F172A] mr-1">
+                  Rp
+                </Text>
+                <Text className="text-[36px] font-['Nunito_800ExtraBold'] text-[#0F172A] tracking-tight">
+                  {Math.round(totalBalance).toLocaleString("id-ID")}
+                </Text>
+              </View>
 
-          {/* Asset Proportion Bar */}
-          <View className="mb-2">
-            <View className="flex-row justify-between mb-2">
-              <Text className="text-[12px] font-['Nunito_700Bold'] text-[#475569]">
-                Proporsi Aset
-              </Text>
-              <Text className="text-[12px] font-['Nunito_600SemiBold'] text-[#64748B]">
-                {wallets.length} Dompet Aktif
-              </Text>
-            </View>
-            <View className="h-3 rounded-full flex-row overflow-hidden bg-[#F1F5F9]">
-              {totalBalance > 0 &&
-                wallets.map((w) => {
-                  const pct = (Number(w.balance) / totalBalance) * 100;
-                  if (pct <= 0) return null;
-                  return (
-                    <View
-                      key={w.id}
-                      style={{
-                        width: `${pct}%`,
-                        backgroundColor: w.color_primary,
-                        height: "100%",
-                      }}
-                    />
-                  );
-                })}
-            </View>
-          </View>
+              {/* Asset Proportion Bar */}
+              <View className="mb-2">
+                <View className="flex-row justify-between mb-2">
+                  <Text className="text-[12px] font-['Nunito_700Bold'] text-[#475569]">
+                    Proporsi Aset
+                  </Text>
+                  <Text className="text-[12px] font-['Nunito_600SemiBold'] text-[#64748B]">
+                    {wallets.length} Dompet Aktif
+                  </Text>
+                </View>
+                <View className="h-3 rounded-full flex-row overflow-hidden bg-[#F1F5F9]">
+                  {totalBalance > 0 &&
+                    wallets.map((w) => {
+                      const pct = (Number(w.balance) / totalBalance) * 100;
+                      if (pct <= 0) return null;
+                      return (
+                        <View
+                          key={w.id}
+                          style={{
+                            width: `${pct}%`,
+                            backgroundColor: w.color_primary,
+                            height: "100%",
+                          }}
+                        />
+                      );
+                    })}
+                </View>
+              </View>
+            </>
+          )}
         </View>
 
         <Text className="text-[18px] font-['Nunito_800ExtraBold'] text-[#0F172A] mb-4 ml-2">
@@ -363,8 +377,15 @@ export default function WalletScreen() {
         </Text>
 
         {isLoading ? (
-          <View className="py-10 items-center">
-            <ActivityIndicator size="large" color="#0284C7" />
+          <View className="gap-4">
+            {[1, 2, 3].map((idx) => (
+              <SkeletonBox
+                key={idx}
+                width="100%"
+                height={148}
+                borderRadius={24}
+              />
+            ))}
           </View>
         ) : wallets.length === 0 ? (
           <View className="bg-white rounded-[24px] p-8 items-center">

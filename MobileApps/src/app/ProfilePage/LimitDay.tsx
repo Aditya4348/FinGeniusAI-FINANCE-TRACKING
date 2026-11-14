@@ -13,6 +13,7 @@ import {
   BUDGET_STATUS_QUERY_KEY,
 } from '@/services/budget.service';
 import { BudgetSettingUpdate } from '@/types/budget';
+import { SkeletonBox } from '@/components/Skeleton';
 
 export default function LimitDayScreen() {
   const insets = useSafeAreaInsets();
@@ -23,22 +24,32 @@ export default function LimitDayScreen() {
   
   // State Form
   const [isLimitEnabled, setIsLimitEnabled] = useState(true);
-  const limitInput = useRupiahInput('100000'); 
+  const limitInput = useRupiahInput(''); 
   
   // Settings Toggles
   const [warnAt80, setWarnAt80] = useState(true);
   const [warnAt100, setWarnAt100] = useState(true);
   const [strictMode, setStrictMode] = useState(false);
 
-  const { data: budgetSetting, refetch: refetchSetting } = useQuery({
+  const {
+    data: budgetSetting,
+    isLoading: isSettingLoading,
+    refetch: refetchSetting,
+  } = useQuery({
     queryKey: BUDGET_QUERY_KEY,
     queryFn: budgetService.getSetting,
   });
 
-  const { data: budgetStatus, refetch: refetchStatus } = useQuery({
+  const {
+    data: budgetStatus,
+    isLoading: isStatusLoading,
+    refetch: refetchStatus,
+  } = useQuery({
     queryKey: BUDGET_STATUS_QUERY_KEY,
     queryFn: budgetService.getStatus,
   });
+
+  const isLoading = isSettingLoading || isStatusLoading;
 
   useEffect(() => {
     if (!budgetSetting) return;
@@ -141,6 +152,15 @@ export default function LimitDayScreen() {
       >
         
         {/* Master Toggle Card */}
+        {isLoading ? (
+          <View className="gap-5">
+            <SkeletonBox width="100%" height={84} borderRadius={24} />
+            <SkeletonBox width="100%" height={64} borderRadius={16} />
+            <SkeletonBox width="100%" height={148} borderRadius={24} />
+            <SkeletonBox width="100%" height={180} borderRadius={24} />
+          </View>
+        ) : (
+        <>
         <View className="bg-white rounded-[24px] p-5 mb-6 flex-row items-center justify-between"
           style={{ shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.03, shadowRadius: 8, elevation: 1 }}
         >
@@ -280,6 +300,8 @@ export default function LimitDayScreen() {
               </LinearGradient>
             </Pressable>
           </View>
+        )}
+        </>
         )}
       </ScrollView>
     </View>

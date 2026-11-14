@@ -1,4 +1,4 @@
-import { View, Text, ScrollView, Pressable, FlatList, RefreshControl, ActivityIndicator } from "react-native";
+import { View, Text, ScrollView, Pressable, FlatList, RefreshControl } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
 import { useState, useCallback } from "react";
@@ -11,6 +11,7 @@ import {
   TRANSACTIONS_SUMMARY_QUERY_KEY,
 } from "@/services/transaction.service";
 import { TransactionResponse, TransactionType } from "@/types/transaction";
+import { SkeletonBox } from "@/components/Skeleton";
 
 type HistoryTab = "riwayat" | "analisis";
 
@@ -294,8 +295,15 @@ export default function HistoryScreen() {
             renderItem={renderTransaction}
             ListEmptyComponent={
               isLoading ? (
-                <View className="py-12 items-center">
-                  <ActivityIndicator size="small" color="#0284C7" />
+                <View className="gap-3">
+                  {[1, 2, 3, 4, 5].map((idx) => (
+                    <SkeletonBox
+                      key={idx}
+                      width="100%"
+                      height={70}
+                      borderRadius={16}
+                    />
+                  ))}
                 </View>
               ) : (
                 <View className="py-12 items-center">

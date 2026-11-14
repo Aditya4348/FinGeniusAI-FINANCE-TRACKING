@@ -11,7 +11,6 @@ import {
   KeyboardAvoidingView,
   RefreshControl,
   Alert,
-  ActivityIndicator,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
@@ -21,6 +20,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { categoryService, CATEGORIES_QUERY_KEY } from '@/services/category.service';
 import { CategoryResponse, CategoryType } from '@/types/category';
+import { SkeletonBox } from '@/components/Skeleton';
 
 // Enable LayoutAnimation on Android (Old Architecture only)
 if (Platform.OS === 'android' && !(globalThis as any)?._IS_FABRIC && !((globalThis as any)?.nativeFabricUIManager)) {
@@ -287,8 +287,18 @@ export default function CategoryScreen() {
             }}
           >
             {isLoading ? (
-              <View className="py-8 items-center">
-                <ActivityIndicator size="small" color="#3B82F6" />
+              <View className="p-3 gap-3">
+                {[1, 2, 3, 4, 5].map((idx) => (
+                  <View key={idx} className="flex-row items-center">
+                    <SkeletonBox
+                      width={48}
+                      height={48}
+                      borderRadius={16}
+                      style={{ marginRight: 16 }}
+                    />
+                    <SkeletonBox width="55%" height={16} borderRadius={8} />
+                  </View>
+                ))}
               </View>
             ) : categories.length === 0 ? (
               <View className="py-8 items-center">

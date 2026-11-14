@@ -1,47 +1,65 @@
-import { View, Text, ScrollView, Image, Pressable, Alert, RefreshControl } from "react-native";
+import {
+  View,
+  Text,
+  ScrollView,
+  Image,
+  Pressable,
+  Alert,
+  RefreshControl,
+} from "react-native";
 import {
   Feather,
   Ionicons,
   FontAwesome5,
   MaterialIcons,
 } from "@expo/vector-icons";
-import { useRouter, useFocusEffect } from "expo-router";
+import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useState, useCallback } from "react";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useAuth } from "@/context/AuthContext";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  transactionService,
+  TRANSACTIONS_SUMMARY_QUERY_KEY,
+} from "@/services/transaction.service";
+import { SkeletonBox } from "@/components/Skeleton";
+
+function formatRupiah(amount: string | number): string {
+  const num = Math.round(Number(amount || 0));
+  return `Rp ${num.toLocaleString("id-ID")}`;
+}
 
 export default function ProfileScreen() {
   const router = useRouter();
-  const { user, logout, refetchUser } = useAuth();
+  const { user, isLoading: isUserLoading, logout, refetchUser } = useAuth();
   const queryClient = useQueryClient();
   const insets = useSafeAreaInsets();
   const [refreshing, setRefreshing] = useState(false);
+  const [avatarError, setAvatarError] = useState(false);
+
+  const {
+    data: monthlySummary,
+    isLoading: isSummaryLoading,
+    refetch: refetchSummary,
+  } = useQuery({
+    queryKey: [...TRANSACTIONS_SUMMARY_QUERY_KEY, "this_month"],
+    queryFn: () => transactionService.getSummary({ period: "this_month" }),
+  });
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
       await Promise.all([
         refetchUser(),
+        refetchSummary(),
         queryClient.invalidateQueries(),
       ]);
     } catch (err) {
-      console.warn('Gagal me-refresh data profil:', err);
+      console.warn("Gagal me-refresh data profil:", err);
     } finally {
       setRefreshing(false);
     }
-  }, [refetchUser, queryClient]);
-
-  const [profileData, setProfileData] = useState({
-    name: "ADITYA ALFITODINOVA",
-    phone: "0812 •••• 8899",
-    avatarUri: "https://i.pravatar.cc/150?img=11",
-  });
-
-  const displayName = user?.name ? user.name.toUpperCase() : profileData.name;
-  const displayPhone = user?.phone || profileData.phone;
-  const displayAvatar = user?.avatar_url || profileData.avatarUri;
+  }, [refetchUser, refetchSummary, queryClient]);
 
   const handleLogout = async () => {
     Alert.alert(
@@ -57,35 +75,15 @@ export default function ProfileScreen() {
           style: "destructive",
           onPress: async () => {
             try {
-              await AsyncStorage.removeItem("user_account_settings");
               await logout();
             } catch (error) {
               console.error("Gagal keluar:", error);
             }
           },
         },
-      ]
+      ],
     );
-  }
-
-  useFocusEffect(
-    useCallback(() => {
-      const loadProfile = async () => {
-        try {
-          const stored = await AsyncStorage.getItem("user_account_settings");
-          if (stored) {
-            const parsed = JSON.parse(stored);
-            setProfileData({
-              name: parsed.name ? parsed.name.toUpperCase() : "ADITYA ALFITODINOVA",
-              phone: parsed.phone || "0812 •••• 8899",
-              avatarUri: parsed.avatarUri || "https://i.pravatar.cc/150?img=11",
-            });
-          }
-        } catch {}
-      };
-      loadProfile();
-    }, [])
-  );
+  };
 
   const MenuItem = ({
     icon,
@@ -109,7 +107,7 @@ export default function ProfileScreen() {
           ? () =>
               Alert.alert(
                 label,
-                "Fitur ini sedang dalam pengembangan dan akan segera hadir pada pembaruan mendatang."
+                "Fitur ini sedang dalam pengembangan dan akan segera hadir pada pembaruan mendatang.",
               )
           : undefined)
       }
@@ -141,6 +139,8 @@ export default function ProfileScreen() {
     </Pressable>
   );
 
+  const hasValidAvatar = Boolean(user?.avatar_url) && !avatarError;
+
   return (
     <View className="flex-1 bg-[#F9FAFB]">
       <ScrollView
@@ -151,7 +151,7 @@ export default function ProfileScreen() {
           <RefreshControl
             refreshing={refreshing}
             onRefresh={onRefresh}
-            colors={['#0284C7']}
+            colors={["#0284C7"]}
             tintColor="#ffffff"
           />
         }
@@ -161,31 +161,62 @@ export default function ProfileScreen() {
           className="bg-[#0369A1] pb-20 px-6 rounded-b-[40px]"
           style={{ paddingTop: Math.max(insets.top + 12, 48) }}
         >
-
           {/* Profile Info */}
           <View className="flex-row items-center">
-            <View className="relative">
-              <View className="w-[72px] h-[72px] rounded-full border-2 border-white overflow-hidden mr-4 bg-[#F2F2F7]">
-                <Image
-                  source={{ uri: displayAvatar }}
-                  className="w-full h-full"
+            {isUserLoading || !user ? (
+              <>
+                <SkeletonBox
+                  width={72}
+                  height={72}
+                  borderRadius={36}
+                  style={{ marginRight: 16, backgroundColor: "rgba(255,255,255,0.25)" }}
                 />
-              </View>
-              <View className="absolute bottom-0 right-3 bg-[#8B5CF6] px-2 py-0.5 rounded-full border border-white">
-                <Text className="text-[9px] font-['Nunito_800ExtraBold'] text-white">
-                  PRO
-                </Text>
-              </View>
-            </View>
+                <View className="flex-1 gap-2">
+                  <SkeletonBox
+                    width="70%"
+                    height={20}
+                    borderRadius={8}
+                    style={{ backgroundColor: "rgba(255,255,255,0.25)" }}
+                  />
+                  <SkeletonBox
+                    width="45%"
+                    height={14}
+                    borderRadius={6}
+                    style={{ backgroundColor: "rgba(255,255,255,0.2)" }}
+                  />
+                </View>
+              </>
+            ) : (
+              <>
+                <View className="relative">
+                  <View className="w-[72px] h-[72px] rounded-full border-2 border-white overflow-hidden mr-4 bg-[#E0F2FE] items-center justify-center">
+                    {hasValidAvatar ? (
+                      <Image
+                        source={{ uri: user.avatar_url! }}
+                        className="w-full h-full"
+                        onError={() => setAvatarError(true)}
+                      />
+                    ) : (
+                      <Feather name="user" size={30} color="#0369A1" />
+                    )}
+                  </View>
+                  <View className="absolute bottom-0 right-3 bg-[#8B5CF6] px-2 py-0.5 rounded-full border border-white">
+                    <Text className="text-[9px] font-['Nunito_800ExtraBold'] text-white">
+                      PRO
+                    </Text>
+                  </View>
+                </View>
 
-            <View className="flex-1">
-              <Text className="text-white text-[19px] font-['Nunito_800ExtraBold'] tracking-wide">
-                {displayName}
-              </Text>
-              <Text className="text-white/80 text-[14px] font-['Nunito_600SemiBold'] mt-0.5">
-                {displayPhone}
-              </Text>
-            </View>
+                <View className="flex-1">
+                  <Text className="text-white text-[19px] font-['Nunito_800ExtraBold'] tracking-wide">
+                    {user.name.toUpperCase()}
+                  </Text>
+                  <Text className="text-white/80 text-[14px] font-['Nunito_600SemiBold'] mt-0.5">
+                    {user.phone || user.email}
+                  </Text>
+                </View>
+              </>
+            )}
           </View>
         </View>
 
@@ -234,30 +265,54 @@ export default function ProfileScreen() {
 
           {/* Cashflow Summary */}
           <View className="flex-row justify-between">
-            <View className="flex-row items-center flex-1 border-r border-[#F2F2F7]">
+            <View className="flex-row items-center flex-1 border-r border-[#F2F2F7] pr-2">
               <View className="w-8 h-8 rounded-full bg-[#ECFDF3] items-center justify-center mr-3">
                 <Feather name="arrow-down-left" size={18} color="#027A48" />
               </View>
-              <View>
+              <View className="flex-1">
                 <Text className="text-[11px] font-['Nunito_600SemiBold'] text-[#8E8E93]">
                   Uang Masuk
                 </Text>
-                <Text className="text-[14px] font-['Nunito_800ExtraBold'] text-black">
-                  Rp 5.250.000
-                </Text>
+                {isSummaryLoading ? (
+                  <SkeletonBox
+                    width="80%"
+                    height={16}
+                    borderRadius={6}
+                    style={{ marginTop: 4 }}
+                  />
+                ) : (
+                  <Text
+                    className="text-[14px] font-['Nunito_800ExtraBold'] text-black"
+                    numberOfLines={1}
+                  >
+                    {formatRupiah(monthlySummary?.total_income ?? 0)}
+                  </Text>
+                )}
               </View>
             </View>
             <View className="flex-row items-center flex-1 pl-4">
               <View className="w-8 h-8 rounded-full bg-[#FFF4ED] items-center justify-center mr-3">
                 <Feather name="arrow-up-right" size={18} color="#EA580C" />
               </View>
-              <View>
+              <View className="flex-1">
                 <Text className="text-[11px] font-['Nunito_600SemiBold'] text-[#8E8E93]">
                   Uang Keluar
                 </Text>
-                <Text className="text-[14px] font-['Nunito_800ExtraBold'] text-black">
-                  Rp 1.487.379
-                </Text>
+                {isSummaryLoading ? (
+                  <SkeletonBox
+                    width="80%"
+                    height={16}
+                    borderRadius={6}
+                    style={{ marginTop: 4 }}
+                  />
+                ) : (
+                  <Text
+                    className="text-[14px] font-['Nunito_800ExtraBold'] text-black"
+                    numberOfLines={1}
+                  >
+                    {formatRupiah(monthlySummary?.total_expense ?? 0)}
+                  </Text>
+                )}
               </View>
             </View>
           </View>
