@@ -24,9 +24,29 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useRupiahInput } from "@/hooks/useRupiahInput";
 import { LinearGradient } from "expo-linear-gradient";
 import { useAuth } from "@/context/AuthContext";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { walletService, WALLETS_QUERY_KEY } from "@/services/wallet.service";
 
 const DEFAULT_AVATAR_URI = "https://i.pravatar.cc/150?img=11";
+
+const WALLET_ICON_MAP: Record<string, string> = {
+  "credit-card": "credit-card-outline",
+  smartphone: "cellphone",
+  "dollar-sign": "cash",
+  bank: "bank",
+  cellphone: "cellphone",
+  cash: "cash",
+  wallet: "wallet",
+};
+
+function resolveWalletIcon(icon: string): any {
+  return WALLET_ICON_MAP[icon] || "wallet";
+}
+
+function formatRupiah(amount: string | number): string {
+  const num = Number(amount || 0);
+  return `Rp ${Math.round(num).toLocaleString("id-ID")}`;
+}
 
 export default function OverviewScreen() {
   const router = useRouter();
@@ -44,7 +64,45 @@ export default function OverviewScreen() {
   const topUpAmount = useRupiahInput("");
   const [topUpNote, setTopUpNote] = useState("");
   const [selectedWalletId, setSelectedWalletId] = useState("");
-  const [wallets, setWallets] = useState<any[]>([]);
+
+  const { data: walletSummary, refetch: refetchWallets } = useQuery({
+    queryKey: WALLETS_QUERY_KEY,
+    queryFn: walletService.getWallets,
+  });
+
+  const wallets = walletSummary?.wallets ?? [];
+  const totalBalance = Number(walletSummary?.total_balance ?? 0);
+  const primaryWallet = wallets[0];
+
+  useEffect(() => {
+    if (wallets.length === 0) {
+      if (selectedWalletId) {
+        setSelectedWalletId("");
+      }
+      return;
+    }
+    if (!selectedWalletId || !wallets.some((w) => w.id === selectedWalletId)) {
+      setSelectedWalletId(wallets[0].id);
+    }
+  }, [wallets, selectedWalletId]);
+
+  const topUpMutation = useMutation({
+    mutationFn: ({ id, amount, note }: { id: string; amount: number; note?: string }) =>
+      walletService.topUpWallet(id, { amount, note: note || null }),
+    onSuccess: (updatedWallet, variables) => {
+      queryClient.invalidateQueries({ queryKey: WALLETS_QUERY_KEY });
+      Alert.alert(
+        "Berhasil!",
+        `Rp ${variables.amount.toLocaleString("id-ID")} berhasil ditambahkan ke ${updatedWallet.name}.`,
+      );
+      setIsTopUpModalVisible(false);
+      topUpAmount.reset();
+      setTopUpNote("");
+    },
+    onError: (err: Error) => {
+      Alert.alert("Error", err.message || "Terjadi kesalahan saat menyimpan.");
+    },
+  });
 
   useFocusEffect(
     useCallback(() => {
@@ -88,74 +146,23 @@ export default function OverviewScreen() {
     }, [user?.avatar_url]),
   );
 
-  useEffect(() => {
-    // Muat daftar rekening saat modal akan dibuka atau screen dimuat
-    if (isTopUpModalVisible) {
-      loadWallets();
-    }
-  }, [isTopUpModalVisible]);
-
-  const loadWallets = async () => {
-    try {
-      const stored = await AsyncStorage.getItem("user_wallets");
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        setWallets(parsed);
-        if (parsed.length > 0 && !selectedWalletId) {
-          setSelectedWalletId(parsed[0].id);
-        }
-      }
-    } catch (e) {
-      console.log("Error loading wallets");
-    }
-  };
-
-  const handleTopUp = async () => {
+  const handleTopUp = () => {
     if (!topUpAmount.rawValue || !selectedWalletId) {
       Alert.alert("Gagal", "Masukkan nominal dan pilih dompet tujuan.");
       return;
     }
 
-    try {
-      // 1. Ambil data dompet terbaru
-      const stored = await AsyncStorage.getItem("user_wallets");
-      if (!stored) return;
-      let currentWallets = JSON.parse(stored);
-
-      // 2. Cari dompet yang dipilih dan tambahkan saldonya
-      const amountToAdd = parseInt(topUpAmount.rawValue, 10);
-      let walletName = "";
-
-      currentWallets = currentWallets.map((wallet: any) => {
-        if (wallet.id === selectedWalletId) {
-          walletName = wallet.name;
-          // Ekstrak angka dari "Rp 14.500.000"
-          const currentBalanceStr = wallet.balance.replace(/[^0-9]/g, "");
-          const currentBalance = parseInt(currentBalanceStr || "0", 10);
-
-          const newBalance = currentBalance + amountToAdd;
-          wallet.balance = `Rp ${newBalance.toLocaleString("id-ID")}`;
-        }
-        return wallet;
-      });
-
-      // 3. Simpan kembali ke AsyncStorage
-      await AsyncStorage.setItem(
-        "user_wallets",
-        JSON.stringify(currentWallets),
-      );
-
-      // 4. Tutup modal & Reset
-      Alert.alert(
-        "Berhasil!",
-        `Rp ${amountToAdd.toLocaleString("id-ID")} berhasil ditambahkan ke ${walletName}.`,
-      );
-      setIsTopUpModalVisible(false);
-      topUpAmount.reset();
-      setTopUpNote("");
-    } catch (e) {
-      Alert.alert("Error", "Terjadi kesalahan saat menyimpan.");
+    const amountToAdd = parseInt(topUpAmount.rawValue, 10);
+    if (amountToAdd <= 0) {
+      Alert.alert("Gagal", "Nominal top-up harus lebih besar dari 0.");
+      return;
     }
+
+    topUpMutation.mutate({
+      id: selectedWalletId,
+      amount: amountToAdd,
+      note: topUpNote.trim() || undefined,
+    });
   };
 
   const censor = (val: string) => (isCensored ? "Rp ***.***" : val);
@@ -165,17 +172,13 @@ export default function OverviewScreen() {
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await Promise.all([
-        refetchUser(),
-        queryClient.invalidateQueries(),
-        loadWallets(),
-      ]);
+      await Promise.all([refetchUser(), refetchWallets()]);
     } catch (err) {
       console.warn("Gagal me-refresh beranda:", err);
     } finally {
       setRefreshing(false);
     }
-  }, [refetchUser, queryClient, loadWallets]);
+  }, [refetchUser, refetchWallets]);
 
   return (
     <View className="flex-1 bg-[#F9FAFB]">
@@ -191,7 +194,7 @@ export default function OverviewScreen() {
           <RefreshControl
             refreshing={refreshing}
             onRefresh={onRefresh}
-            colors={['#0284C7']}
+            colors={["#0284C7"]}
             tintColor="#0284C7"
           />
         }
@@ -241,15 +244,69 @@ export default function OverviewScreen() {
           </Pressable>
 
           <GradientCard
-            balance={censor("Rp 5.827.400")}
-            title="Saldo Utama"
+            balance={censor(
+              primaryWallet ? formatRupiah(primaryWallet.balance) : "Rp 0",
+            )}
+            title={primaryWallet ? primaryWallet.name : "Saldo Utama"}
             onTopUpPress={() => setIsTopUpModalVisible(true)}
           />
 
           <Pressable onPress={() => router.push("/wallet")}>
-            <CapitalCard balance={censor("Rp 58.274.300")} mom="6.3%" />
+            <CapitalCard
+              balance={censor(formatRupiah(totalBalance))}
+              mom={`${wallets.length} Dompet`}
+            />
           </Pressable>
         </View>
+
+        {/* Quick Wallets List */}
+        {wallets.length > 0 && (
+          <View className="mb-4">
+            <View className="flex-row justify-between items-center mb-3">
+              <Text className="text-sm text-[#8E8E93] font-['Nunito_600SemiBold']">
+                Dompet Saya
+              </Text>
+              <Pressable onPress={() => router.push("/wallet")}>
+                <Text className="text-xs text-[#0284C7] font-['Nunito_700Bold']">
+                  Lihat Semua
+                </Text>
+              </Pressable>
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <View className="flex-row gap-3">
+                {wallets.map((w) => (
+                  <Pressable
+                    key={w.id}
+                    onPress={() => router.push("/wallet")}
+                    className="bg-white px-4 py-3 rounded-2xl border border-[#E2EAF3] min-w-[140px]"
+                  >
+                    <View className="flex-row items-center mb-2">
+                      <View
+                        className="w-7 h-7 rounded-full items-center justify-center mr-2"
+                        style={{ backgroundColor: `${w.color_primary}20` }}
+                      >
+                        <MaterialCommunityIcons
+                          name={resolveWalletIcon(w.icon)}
+                          size={15}
+                          color={w.color_primary}
+                        />
+                      </View>
+                      <Text
+                        className="text-[13px] font-['Nunito_700Bold'] text-[#0F172A]"
+                        numberOfLines={1}
+                      >
+                        {w.name}
+                      </Text>
+                    </View>
+                    <Text className="text-[14px] font-['Nunito_800ExtraBold'] text-[#0F172A]">
+                      {censor(formatRupiah(w.balance))}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            </ScrollView>
+          </View>
+        )}
 
         {/* Transactions */}
         <View className="mt-2">
@@ -361,7 +418,7 @@ export default function OverviewScreen() {
                   >
                     <View className="w-8 h-8 rounded-full bg-[#F1F5F9] items-center justify-center mr-2">
                       <MaterialCommunityIcons
-                        name={wallet.icon}
+                        name={resolveWalletIcon(wallet.icon)}
                         size={16}
                         color={
                           selectedWalletId === wallet.id ? "#1D4ED8" : "#64748B"
@@ -375,7 +432,7 @@ export default function OverviewScreen() {
                         {wallet.name}
                       </Text>
                       <Text className="text-[11px] text-[#64748B] font-['Nunito_600SemiBold']">
-                        {wallet.balance}
+                        {formatRupiah(wallet.balance)}
                       </Text>
                     </View>
                   </Pressable>
@@ -385,7 +442,10 @@ export default function OverviewScreen() {
           </ScrollView>
 
           {/* Submit Button */}
-          <Pressable onPress={handleTopUp} disabled={wallets.length === 0}>
+          <Pressable
+            onPress={handleTopUp}
+            disabled={wallets.length === 0 || topUpMutation.isPending}
+          >
             <LinearGradient
               colors={
                 wallets.length === 0
@@ -395,18 +455,21 @@ export default function OverviewScreen() {
               start={{ x: 0, y: 0 }}
               end={{ x: 1, y: 0 }}
               style={{
-                borderRadius: 24, // rounded-[24px]
-                padding: 20, // p-5
-                marginBottom: 16, // mb-4
-                position: "relative", // relative
-                overflow: "hidden", // overflow-hidden
-                justifyContent: "center", // justify-center
-                alignItems: "center", // items-center
+                borderRadius: 24,
+                padding: 20,
+                marginBottom: 16,
+                position: "relative",
+                overflow: "hidden",
+                justifyContent: "center",
+                alignItems: "center",
+                opacity: topUpMutation.isPending ? 0.7 : 1,
               }}
               className="rounded-2xl h-[52px] items-center justify-center"
             >
               <Text className="text-white text-[16px] font-['Nunito_800ExtraBold']">
-                Konfirmasi Pemasukan
+                {topUpMutation.isPending
+                  ? "Memproses..."
+                  : "Konfirmasi Pemasukan"}
               </Text>
             </LinearGradient>
           </Pressable>

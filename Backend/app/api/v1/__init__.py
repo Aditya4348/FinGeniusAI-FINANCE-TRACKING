@@ -1,7 +1,11 @@
 from fastapi import APIRouter
 from app.api.v1.auth.router import router as auth_router
+from app.api.v1.wallets.router import router as wallets_router
+from app.api.v1.categories.router import router as categories_router
 
 api_v1_router = APIRouter(prefix="/api/v1")
 api_v1_router.include_router(auth_router)
+api_v1_router.include_router(wallets_router)
+api_v1_router.include_router(categories_router)
 
 __all__ = ["api_v1_router"]
