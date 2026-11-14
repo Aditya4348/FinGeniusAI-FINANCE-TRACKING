@@ -17,10 +17,9 @@ import {
   DailyBudgetCard,
 } from "@/components/FinanceUI";
 import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
-import { useRouter, useFocusEffect } from "expo-router";
+import { useRouter } from "expo-router";
 import { useState, useEffect, useCallback } from "react";
 import { BlurView } from "expo-blur";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useRupiahInput } from "@/hooks/useRupiahInput";
 import { LinearGradient } from "expo-linear-gradient";
 import { useAuth } from "@/context/AuthContext";
@@ -33,8 +32,7 @@ import {
 } from "@/services/transaction.service";
 import { budgetService, BUDGET_STATUS_QUERY_KEY } from "@/services/budget.service";
 import { TransactionResponse } from "@/types/transaction";
-
-const DEFAULT_AVATAR_URI = "https://i.pravatar.cc/150?img=11";
+import { SkeletonBox } from "@/components/Skeleton";
 
 const WALLET_ICON_MAP: Record<string, string> = {
   "credit-card": "credit-card-outline",
@@ -85,14 +83,18 @@ function resolveBadgeColor(tx: TransactionResponse): string {
 
 export default function OverviewScreen() {
   const router = useRouter();
-  const { user, refetchUser } = useAuth();
+  const { user, isLoading: isUserLoading, refetchUser } = useAuth();
   const queryClient = useQueryClient();
 
-  const [isCensored, setIsCensored] = useState(false);
+  const [isCensored, setIsCensored] = useState(user?.balance_format === false);
   const [refreshing, setRefreshing] = useState(false);
-  const [avatarUri, setAvatarUri] = useState(
-    user?.avatar_url || DEFAULT_AVATAR_URI,
-  );
+  const [avatarError, setAvatarError] = useState(false);
+
+  useEffect(() => {
+    if (user) {
+      setIsCensored(user.balance_format === false);
+    }
+  }, [user?.balance_format]);
 
   // Top Up Modal State
   const [isTopUpModalVisible, setIsTopUpModalVisible] = useState(false);
@@ -100,17 +102,29 @@ export default function OverviewScreen() {
   const [topUpNote, setTopUpNote] = useState("");
   const [selectedWalletId, setSelectedWalletId] = useState("");
 
-  const { data: walletSummary, refetch: refetchWallets } = useQuery({
+  const {
+    data: walletSummary,
+    isLoading: isWalletsLoading,
+    refetch: refetchWallets,
+  } = useQuery({
     queryKey: WALLETS_QUERY_KEY,
     queryFn: walletService.getWallets,
   });
 
-  const { data: budgetStatus, refetch: refetchBudgetStatus } = useQuery({
+  const {
+    data: budgetStatus,
+    isLoading: isBudgetLoading,
+    refetch: refetchBudgetStatus,
+  } = useQuery({
     queryKey: BUDGET_STATUS_QUERY_KEY,
     queryFn: budgetService.getStatus,
   });
 
-  const { data: recentTransactions = [], refetch: refetchTransactions } = useQuery({
+  const {
+    data: recentTransactions = [],
+    isLoading: isTransactionsLoading,
+    refetch: refetchTransactions,
+  } = useQuery({
     queryKey: [...TRANSACTIONS_QUERY_KEY, { limit: 5 }],
     queryFn: () => transactionService.list({ limit: 5 }),
   });
@@ -151,48 +165,6 @@ export default function OverviewScreen() {
       Alert.alert("Error", err.message || "Terjadi kesalahan saat menyimpan.");
     },
   });
-
-  useFocusEffect(
-    useCallback(() => {
-      let isActive = true;
-
-      const loadAvatar = async () => {
-        try {
-          const stored = await AsyncStorage.getItem("user_account_settings");
-          let storedAvatarUri: string | null = null;
-
-          if (stored) {
-            const settings: unknown = JSON.parse(stored);
-            if (
-              typeof settings === "object" &&
-              settings !== null &&
-              "avatarUri" in settings &&
-              typeof settings.avatarUri === "string" &&
-              settings.avatarUri.trim()
-            ) {
-              storedAvatarUri = settings.avatarUri;
-            }
-          }
-
-          if (isActive) {
-            setAvatarUri(
-              storedAvatarUri || user?.avatar_url || DEFAULT_AVATAR_URI,
-            );
-          }
-        } catch (error) {
-          console.warn("Gagal memuat foto profil:", error);
-          if (isActive) {
-            setAvatarUri(user?.avatar_url || DEFAULT_AVATAR_URI);
-          }
-        }
-      };
-
-      loadAvatar();
-      return () => {
-        isActive = false;
-      };
-    }, [user?.avatar_url]),
-  );
 
   const handleTopUp = () => {
     if (!topUpAmount.rawValue || !selectedWalletId) {
@@ -256,23 +228,47 @@ export default function OverviewScreen() {
         <View className="flex-row justify-between items-center mb-8">
           <Pressable
             onPress={() => router.push("/profile")}
-            className="flex-row items-center"
+            className="flex-row items-center flex-1 mr-3"
           >
-            <View className="w-11 h-11 rounded-full bg-[#F2F2F7] mr-3 overflow-hidden">
-              <Image
-                source={{ uri: avatarUri }}
-                className="w-full h-full"
-                onError={() => setAvatarUri(DEFAULT_AVATAR_URI)}
-              />
-            </View>
-            <View>
-              <Text className="text-[13px] text-[#8E8E93] font-['Nunito_600SemiBold']">
-                Selamat datang kembali,
-              </Text>
-              <Text className="text-lg text-black font-['Nunito_700Bold']">
-                {user?.name}
-              </Text>
-            </View>
+            {isUserLoading || !user ? (
+              <>
+                <SkeletonBox
+                  width={44}
+                  height={44}
+                  borderRadius={22}
+                  style={{ marginRight: 12 }}
+                />
+                <View className="flex-1 gap-1.5">
+                  <SkeletonBox width={120} height={12} borderRadius={6} />
+                  <SkeletonBox width={160} height={18} borderRadius={8} />
+                </View>
+              </>
+            ) : (
+              <>
+                <View className="w-11 h-11 rounded-full bg-[#E0F2FE] mr-3 overflow-hidden items-center justify-center">
+                  {user.avatar_url && !avatarError ? (
+                    <Image
+                      source={{ uri: user.avatar_url }}
+                      className="w-full h-full"
+                      onError={() => setAvatarError(true)}
+                    />
+                  ) : (
+                    <Feather name="user" size={20} color="#0369A1" />
+                  )}
+                </View>
+                <View className="flex-1">
+                  <Text className="text-[13px] text-[#8E8E93] font-['Nunito_600SemiBold']">
+                    Selamat datang kembali,
+                  </Text>
+                  <Text
+                    className="text-lg text-black font-['Nunito_700Bold']"
+                    numberOfLines={1}
+                  >
+                    {user.name}
+                  </Text>
+                </View>
+              </>
+            )}
           </Pressable>
           <Pressable
             onPress={() => setIsCensored(!isCensored)}
@@ -288,77 +284,125 @@ export default function OverviewScreen() {
 
         {/* Cards */}
         <View className="mb-6">
-          <Pressable onPress={() => router.push("/ProfilePage/LimitDay")}>
-            <DailyBudgetCard
-              remaining={censor(formatRupiah(budgetStatus?.remaining_today ?? 0))}
-              total={censor(formatRupiah(budgetStatus?.daily_limit ?? 0))}
-              percentage={Math.round(budgetStatus?.percentage_used ?? 0)}
+          {isBudgetLoading ? (
+            <SkeletonBox
+              width="100%"
+              height={108}
+              borderRadius={24}
+              style={{ marginBottom: 14 }}
             />
-          </Pressable>
+          ) : (
+            <Pressable onPress={() => router.push("/ProfilePage/LimitDay")}>
+              <DailyBudgetCard
+                remaining={censor(formatRupiah(budgetStatus?.remaining_today ?? 0))}
+                total={censor(formatRupiah(budgetStatus?.daily_limit ?? 0))}
+                percentage={Math.round(budgetStatus?.percentage_used ?? 0)}
+              />
+            </Pressable>
+          )}
 
-          <GradientCard
-            balance={censor(
-              primaryWallet ? formatRupiah(primaryWallet.balance) : "Rp 0",
-            )}
-            title={primaryWallet ? primaryWallet.name : "Saldo Utama"}
-            onTopUpPress={() => setIsTopUpModalVisible(true)}
-          />
+          {isWalletsLoading ? (
+            <>
+              <SkeletonBox
+                width="100%"
+                height={156}
+                borderRadius={24}
+                style={{ marginBottom: 14 }}
+              />
+              <SkeletonBox
+                width="100%"
+                height={96}
+                borderRadius={24}
+              />
+            </>
+          ) : (
+            <>
+              <GradientCard
+                balance={censor(
+                  primaryWallet ? formatRupiah(primaryWallet.balance) : "Rp 0",
+                )}
+                title={primaryWallet ? primaryWallet.name : "Saldo Utama"}
+                onTopUpPress={() => setIsTopUpModalVisible(true)}
+              />
 
-          <Pressable onPress={() => router.push("/wallet")}>
-            <CapitalCard
-              balance={censor(formatRupiah(totalBalance))}
-              mom={`${wallets.length} Dompet`}
-            />
-          </Pressable>
+              <Pressable onPress={() => router.push("/wallet")}>
+                <CapitalCard
+                  balance={censor(formatRupiah(totalBalance))}
+                  mom={`${wallets.length} Dompet`}
+                />
+              </Pressable>
+            </>
+          )}
         </View>
 
         {/* Quick Wallets List */}
-        {wallets.length > 0 && (
+        {isWalletsLoading ? (
           <View className="mb-4">
-            <View className="flex-row justify-between items-center mb-3">
-              <Text className="text-sm text-[#8E8E93] font-['Nunito_600SemiBold']">
-                Dompet Saya
-              </Text>
-              <Pressable onPress={() => router.push("/wallet")}>
-                <Text className="text-xs text-[#0284C7] font-['Nunito_700Bold']">
-                  Lihat Semua
-                </Text>
-              </Pressable>
+            <SkeletonBox
+              width={100}
+              height={14}
+              borderRadius={6}
+              style={{ marginBottom: 12 }}
+            />
+            <View className="flex-row gap-3">
+              {[1, 2, 3].map((idx) => (
+                <SkeletonBox
+                  key={idx}
+                  width={140}
+                  height={72}
+                  borderRadius={16}
+                />
+              ))}
             </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <View className="flex-row gap-3">
-                {wallets.map((w) => (
-                  <Pressable
-                    key={w.id}
-                    onPress={() => router.push("/wallet")}
-                    className="bg-white px-4 py-3 rounded-2xl border border-[#E2EAF3] min-w-[140px]"
-                  >
-                    <View className="flex-row items-center mb-2">
-                      <View
-                        className="w-7 h-7 rounded-full items-center justify-center mr-2"
-                        style={{ backgroundColor: `${w.color_primary}20` }}
-                      >
-                        <MaterialCommunityIcons
-                          name={resolveWalletIcon(w.icon)}
-                          size={15}
-                          color={w.color_primary}
-                        />
-                      </View>
-                      <Text
-                        className="text-[13px] font-['Nunito_700Bold'] text-[#0F172A]"
-                        numberOfLines={1}
-                      >
-                        {w.name}
-                      </Text>
-                    </View>
-                    <Text className="text-[14px] font-['Nunito_800ExtraBold'] text-[#0F172A]">
-                      {censor(formatRupiah(w.balance))}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
-            </ScrollView>
           </View>
+        ) : (
+          wallets.length > 0 && (
+            <View className="mb-4">
+              <View className="flex-row justify-between items-center mb-3">
+                <Text className="text-sm text-[#8E8E93] font-['Nunito_600SemiBold']">
+                  Dompet Saya
+                </Text>
+                <Pressable onPress={() => router.push("/wallet")}>
+                  <Text className="text-xs text-[#0284C7] font-['Nunito_700Bold']">
+                    Lihat Semua
+                  </Text>
+                </Pressable>
+              </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                <View className="flex-row gap-3">
+                  {wallets.map((w) => (
+                    <Pressable
+                      key={w.id}
+                      onPress={() => router.push("/wallet")}
+                      className="bg-white px-4 py-3 rounded-2xl border border-[#E2EAF3] min-w-[140px]"
+                    >
+                      <View className="flex-row items-center mb-2">
+                        <View
+                          className="w-7 h-7 rounded-full items-center justify-center mr-2"
+                          style={{ backgroundColor: `${w.color_primary}20` }}
+                        >
+                          <MaterialCommunityIcons
+                            name={resolveWalletIcon(w.icon)}
+                            size={15}
+                            color={w.color_primary}
+                          />
+                        </View>
+                        <Text
+                          className="text-[13px] font-['Nunito_700Bold'] text-[#0F172A]"
+                          numberOfLines={1}
+                        >
+                          {w.name}
+                        </Text>
+                      </View>
+                      <Text className="text-[14px] font-['Nunito_800ExtraBold'] text-[#0F172A]">
+                        {censor(formatRupiah(w.balance))}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </ScrollView>
+            </View>
+          )
         )}
 
         {/* Transactions */}
@@ -367,7 +411,18 @@ export default function OverviewScreen() {
             Transaksi Terakhir
           </Text>
 
-          {recentTransactions.length === 0 ? (
+          {isTransactionsLoading ? (
+            <View className="gap-3">
+              {[1, 2, 3].map((idx) => (
+                <SkeletonBox
+                  key={idx}
+                  width="100%"
+                  height={68}
+                  borderRadius={16}
+                />
+              ))}
+            </View>
+          ) : recentTransactions.length === 0 ? (
             <Text className="text-sm text-[#8E8E93] font-['Nunito_600SemiBold'] py-4">
               Belum ada transaksi.
             </Text>

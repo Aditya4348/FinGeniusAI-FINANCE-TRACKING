@@ -1,4 +1,4 @@
-import { View, Text, ScrollView, Pressable, Modal, StyleSheet, RefreshControl, ActivityIndicator } from 'react-native';
+import { View, Text, ScrollView, Pressable, Modal, StyleSheet, RefreshControl } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { useState, useCallback } from 'react';
@@ -10,6 +10,7 @@ import {
   TRANSACTIONS_SUMMARY_QUERY_KEY,
 } from '@/services/transaction.service';
 import { SummaryPeriod } from '@/types/transaction';
+import { SkeletonBox } from '@/components/Skeleton';
 
 const PERIOD_MAP: Record<string, SummaryPeriod> = {
   'Bulan Ini': 'this_month',
@@ -98,39 +99,49 @@ export default function AnalyticsScreen({ embedded = false }: { embedded?: boole
           }}
         >
           <Text className="text-[14px] font-['Nunito_600SemiBold'] text-[#64748B] mb-1">Total Pengeluaran</Text>
-          <Text className="text-[34px] font-['Nunito_800ExtraBold'] text-[#0F172A] tracking-tight mb-5">
-            {isLoading ? '...' : formatRupiah(totalExpense)}
-          </Text>
-
-          {/* Stacked Bar Chart */}
-          <View className="h-4 rounded-full flex-row overflow-hidden mb-5 bg-[#F1F5F9]">
-            {breakdown.map((item, index) => (
-              <View 
-                key={item.category_id ?? `cat-${index}`} 
-                style={{ 
-                  width: `${item.percentage}%`, 
-                  backgroundColor: item.category_color,
-                  borderRightWidth: index < breakdown.length - 1 ? 2 : 0,
-                  borderColor: 'white'
-                }} 
-              />
-            ))}
-          </View>
-
-          {/* Quick Insight: Pemasukan & Arus Kas Bersih */}
-          <View className="flex-row items-center bg-[#F8FAFC] p-3 rounded-2xl border border-[#F1F5F9]">
-            <View className={`w-8 h-8 rounded-full items-center justify-center mr-3 ${netCashFlow >= 0 ? 'bg-[#D1FAE5]' : 'bg-[#FEE2E2]'}`}>
-              <Feather name={netCashFlow >= 0 ? 'trending-up' : 'trending-down'} size={16} color={netCashFlow >= 0 ? '#059669' : '#EF4444'} />
-            </View>
-            <View className="flex-1">
-              <Text className="text-[13px] font-['Nunito_700Bold'] text-[#0F172A]">
-                Arus Kas: {netCashFlow >= 0 ? '+' : ''}{formatRupiah(netCashFlow)}
+          {isLoading ? (
+            <>
+              <SkeletonBox width="60%" height={36} borderRadius={10} style={{ marginBottom: 20, marginTop: 4 }} />
+              <SkeletonBox width="100%" height={16} borderRadius={8} style={{ marginBottom: 20 }} />
+              <SkeletonBox width="100%" height={56} borderRadius={16} />
+            </>
+          ) : (
+            <>
+              <Text className="text-[34px] font-['Nunito_800ExtraBold'] text-[#0F172A] tracking-tight mb-5">
+                {formatRupiah(totalExpense)}
               </Text>
-              <Text className="text-[12px] font-['Nunito_600SemiBold'] text-[#64748B]">
-                Pemasukan {formatRupiah(totalIncome)} • {summary?.transaction_count ?? 0} transaksi
-              </Text>
-            </View>
-          </View>
+
+              {/* Stacked Bar Chart */}
+              <View className="h-4 rounded-full flex-row overflow-hidden mb-5 bg-[#F1F5F9]">
+                {breakdown.map((item, index) => (
+                  <View 
+                    key={item.category_id ?? `cat-${index}`} 
+                    style={{ 
+                      width: `${item.percentage}%`, 
+                      backgroundColor: item.category_color,
+                      borderRightWidth: index < breakdown.length - 1 ? 2 : 0,
+                      borderColor: 'white'
+                    }} 
+                  />
+                ))}
+              </View>
+
+              {/* Quick Insight: Pemasukan & Arus Kas Bersih */}
+              <View className="flex-row items-center bg-[#F8FAFC] p-3 rounded-2xl border border-[#F1F5F9]">
+                <View className={`w-8 h-8 rounded-full items-center justify-center mr-3 ${netCashFlow >= 0 ? 'bg-[#D1FAE5]' : 'bg-[#FEE2E2]'}`}>
+                  <Feather name={netCashFlow >= 0 ? 'trending-up' : 'trending-down'} size={16} color={netCashFlow >= 0 ? '#059669' : '#EF4444'} />
+                </View>
+                <View className="flex-1">
+                  <Text className="text-[13px] font-['Nunito_700Bold'] text-[#0F172A]">
+                    Arus Kas: {netCashFlow >= 0 ? '+' : ''}{formatRupiah(netCashFlow)}
+                  </Text>
+                  <Text className="text-[12px] font-['Nunito_600SemiBold'] text-[#64748B]">
+                    Pemasukan {formatRupiah(totalIncome)} • {summary?.transaction_count ?? 0} transaksi
+                  </Text>
+                </View>
+              </View>
+            </>
+          )}
         </View>
 
         {/* Category Breakdown */}
@@ -146,8 +157,17 @@ export default function AnalyticsScreen({ embedded = false }: { embedded?: boole
           }}
         >
           {isLoading ? (
-            <View className="py-8 items-center">
-              <ActivityIndicator size="small" color="#0284C7" />
+            <View className="p-3 gap-3">
+              {[1, 2, 3, 4].map((idx) => (
+                <View key={idx} className="flex-row items-center">
+                  <SkeletonBox width={48} height={48} borderRadius={16} style={{ marginRight: 16 }} />
+                  <View className="flex-1 gap-1.5">
+                    <SkeletonBox width="50%" height={15} borderRadius={6} />
+                    <SkeletonBox width="30%" height={12} borderRadius={6} />
+                  </View>
+                  <SkeletonBox width={80} height={15} borderRadius={6} />
+                </View>
+              ))}
             </View>
           ) : breakdown.length === 0 ? (
             <View className="py-8 items-center">
