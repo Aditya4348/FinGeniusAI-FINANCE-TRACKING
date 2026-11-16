@@ -36,6 +36,8 @@ export default function ProfileScreen() {
   const insets = useSafeAreaInsets();
   const [refreshing, setRefreshing] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
+  const isCensored = user?.balance_format === false;
+  const censor = (val: string) => (isCensored ? "Rp ***.***" : val);
 
   const {
     data: monthlySummary,
@@ -284,8 +286,10 @@ export default function ProfileScreen() {
                   <Text
                     className="text-[14px] font-['Nunito_800ExtraBold'] text-black"
                     numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
                   >
-                    {formatRupiah(monthlySummary?.total_income ?? 0)}
+                    {censor(formatRupiah(monthlySummary?.total_income ?? 0))}
                   </Text>
                 )}
               </View>
@@ -309,8 +313,10 @@ export default function ProfileScreen() {
                   <Text
                     className="text-[14px] font-['Nunito_800ExtraBold'] text-black"
                     numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
                   >
-                    {formatRupiah(monthlySummary?.total_expense ?? 0)}
+                    {censor(formatRupiah(monthlySummary?.total_expense ?? 0))}
                   </Text>
                 )}
               </View>

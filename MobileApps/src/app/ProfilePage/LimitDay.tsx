@@ -14,6 +14,7 @@ import {
 } from '@/services/budget.service';
 import { BudgetSettingUpdate } from '@/types/budget';
 import { SkeletonBox } from '@/components/Skeleton';
+import { ErrorState } from '@/components/ErrorState';
 
 export default function LimitDayScreen() {
   const insets = useSafeAreaInsets();
@@ -34,6 +35,7 @@ export default function LimitDayScreen() {
   const {
     data: budgetSetting,
     isLoading: isSettingLoading,
+    isError: isSettingError,
     refetch: refetchSetting,
   } = useQuery({
     queryKey: BUDGET_QUERY_KEY,
@@ -43,6 +45,7 @@ export default function LimitDayScreen() {
   const {
     data: budgetStatus,
     isLoading: isStatusLoading,
+    isError: isStatusError,
     refetch: refetchStatus,
   } = useQuery({
     queryKey: BUDGET_STATUS_QUERY_KEY,
@@ -50,6 +53,7 @@ export default function LimitDayScreen() {
   });
 
   const isLoading = isSettingLoading || isStatusLoading;
+  const isError = isSettingError || isStatusError;
 
   useEffect(() => {
     if (!budgetSetting) return;
@@ -125,7 +129,7 @@ export default function LimitDayScreen() {
   else if (percentage >= 50) progressColor = '#F59E0B'; // Kuning
 
   return (
-    <View className="flex-1 bg-[#EEF3F9]" style={{ paddingTop: insets.top }}>
+    <View className="flex-1 bg-[#F9FAFB]" style={{ paddingTop: insets.top }}>
       
       {/* Header */}
       <View className="flex-row items-center px-6 pt-4 pb-4">
@@ -159,6 +163,14 @@ export default function LimitDayScreen() {
             <SkeletonBox width="100%" height={148} borderRadius={24} />
             <SkeletonBox width="100%" height={180} borderRadius={24} />
           </View>
+        ) : isError ? (
+          <ErrorState
+            title="Gagal memuat batas harian"
+            onRetry={() => {
+              refetchSetting();
+              refetchStatus();
+            }}
+          />
         ) : (
         <>
         <View className="bg-white rounded-[24px] p-5 mb-6 flex-row items-center justify-between"
