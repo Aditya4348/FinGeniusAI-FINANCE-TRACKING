@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,6 +10,8 @@ import {
   Alert,
   ActivityIndicator,
   KeyboardAvoidingView,
+  Keyboard,
+  useWindowDimensions,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { BlurView } from 'expo-blur';
@@ -40,13 +42,51 @@ import { CategoryResponse } from '@/types/category';
 import { WalletResponse } from '@/types/wallet';
 import { TransactionCreate } from '@/types/transaction';
 
+type TabKey = 'chat' | 'catat' | 'scan';
+
+const TAB_INDEX: Record<TabKey, number> = {
+  chat: 0,
+  catat: 1,
+  scan: 2,
+};
+
+interface ChatMessage {
+  id: string;
+  sender: 'user' | 'ai';
+  text: string;
+  time: string;
+}
+
+const QUICK_AI_PROMPTS = [
+  'Makan siang 25rb pake Tunai',
+  'Ngopi 35rb bayar QRIS',
+  'Gajian masuk 5jt ke BCA',
+  'Pengeluaran bulan ini?',
+];
+
 export default function BottomSheetActionScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const queryClient = useQueryClient();
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
 
-  // Mode Tab: 'catat' | 'scan'
-  const [activeTab, setActiveTab] = useState<'catat' | 'scan'>('catat');
+  // Mode Tab: 'chat' | 'catat' | 'scan' (Default: Chat AI)
+  const [activeTab, setActiveTab] = useState<TabKey>('chat');
+  const [sheetWidth, setSheetWidth] = useState(screenWidth);
+  const tabTranslateX = useSharedValue(0);
+
+  // Chat AI State
+  const chatScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const [chatInput, setChatInput] = useState('');
+  const [isAiThinking, setIsAiThinking] = useState(false);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
+    {
+      id: 'welcome',
+      sender: 'ai',
+      text: 'Halo! Saya FinGenius AI. Ketik transaksi Anda secara santai (misal: "Beli kopi 25rb pake GoPay") atau tanyakan kondisi keuangan Anda.',
+      time: 'Sekarang',
+    },
+  ]);
 
   // Form State
   const [type, setType] = useState<'expense' | 'income'>('expense');
@@ -118,6 +158,70 @@ export default function BottomSheetActionScreen() {
   const rBottomSheetStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: translateY.value }],
   }));
+
+  const rPagerStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: tabTranslateX.value }],
+  }));
+
+  const switchTab = (nextTab: TabKey) => {
+    Keyboard.dismiss();
+    setActiveTab(nextTab);
+    tabTranslateX.value = withTiming(-TAB_INDEX[nextTab] * sheetWidth, {
+      duration: 280,
+      easing: Easing.out(Easing.cubic),
+    });
+  };
+
+  const handleSheetLayout = (width: number) => {
+    if (width > 0 && Math.abs(width - sheetWidth) > 1) {
+      setSheetWidth(width);
+      tabTranslateX.value = -TAB_INDEX[activeTab] * width;
+    }
+  };
+
+  const handleSendChat = (overrideText?: string) => {
+    const text = (overrideText ?? chatInput).trim();
+    if (!text || isAiThinking) return;
+
+    const nowTime = new Date().toLocaleTimeString('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const userMsg: ChatMessage = {
+      id: `user-${Date.now()}`,
+      sender: 'user',
+      text,
+      time: nowTime,
+    };
+
+    setChatMessages((prev) => [...prev, userMsg]);
+    if (!overrideText) setChatInput('');
+    setIsAiThinking(true);
+
+    setTimeout(() => {
+      chatScrollRef.current?.scrollToEnd({ animated: true });
+    }, 60);
+
+    setTimeout(() => {
+      const replyText =
+        'Pesan diterima! Fitur pemrosesan AI backend sedang disiapkan. Untuk saat ini, Anda juga dapat langsung mencatat transaksi di tab "Catat Manual" atau "Scan Nota".';
+      const aiMsg: ChatMessage = {
+        id: `ai-${Date.now()}`,
+        sender: 'ai',
+        text: replyText,
+        time: new Date().toLocaleTimeString('id-ID', {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+      };
+      setChatMessages((prev) => [...prev, aiMsg]);
+      setIsAiThinking(false);
+      setTimeout(() => {
+        chatScrollRef.current?.scrollToEnd({ animated: true });
+      }, 60);
+    }, 650);
+  };
 
   // Laser animation for camera viewfinder
   const laserY = useSharedValue(0);
@@ -222,7 +326,7 @@ export default function BottomSheetActionScreen() {
         expenseCategories[0] ||
         null;
       setSelectedCategory(foundCat);
-      setActiveTab('catat');
+      switchTab('catat');
 
       Alert.alert('Nota Terdeteksi! 🧾✨', 'AI berhasil membaca nota belanja:\n• Total: Rp 48.500\n• Tempat: Indomaret\n\nSilakan periksa dan simpan.');
     }, 1800);
@@ -239,7 +343,7 @@ export default function BottomSheetActionScreen() {
         </Pressable>
 
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          behavior="padding"
           style={styles.keyboardContainer}
         >
           <View style={styles.bottomSheetWrapper}>
@@ -273,10 +377,33 @@ export default function BottomSheetActionScreen() {
                 </View>
               </GestureDetector>
 
-                {/* 3. TABS: SCAN NOTA & CATAT */}
+                {/* 3. TABS: CHAT AI, CATAT MANUAL, SCAN NOTA */}
                 <View style={styles.tabsNavWrapper}>
                   <Pressable
-                    onPress={() => setActiveTab('catat')}
+                    onPress={() => switchTab('chat')}
+                    style={[
+                      styles.tabNavItem,
+                      activeTab === 'chat' && styles.tabNavItemActive,
+                    ]}
+                  >
+                    <MaterialCommunityIcons
+                      name="auto-fix"
+                      size={15}
+                      color={activeTab === 'chat' ? '#0284C7' : '#64748B'}
+                    />
+                    <Text
+                      style={[
+                        styles.tabNavText,
+                        activeTab === 'chat' && styles.tabNavTextActive,
+                      ]}
+                      numberOfLines={1}
+                    >
+                      Chat AI
+                    </Text>
+                  </Pressable>
+
+                  <Pressable
+                    onPress={() => switchTab('catat')}
                     style={[
                       styles.tabNavItem,
                       activeTab === 'catat' && styles.tabNavItemActive,
@@ -284,7 +411,7 @@ export default function BottomSheetActionScreen() {
                   >
                     <Feather
                       name="edit-3"
-                      size={15}
+                      size={14}
                       color={activeTab === 'catat' ? '#0284C7' : '#64748B'}
                     />
                     <Text
@@ -292,13 +419,14 @@ export default function BottomSheetActionScreen() {
                         styles.tabNavText,
                         activeTab === 'catat' && styles.tabNavTextActive,
                       ]}
+                      numberOfLines={1}
                     >
-                      Catat Manual
+                      Catat
                     </Text>
                   </Pressable>
 
                   <Pressable
-                    onPress={() => setActiveTab('scan')}
+                    onPress={() => switchTab('scan')}
                     style={[
                       styles.tabNavItem,
                       activeTab === 'scan' && styles.tabNavItemActive,
@@ -306,7 +434,7 @@ export default function BottomSheetActionScreen() {
                   >
                     <Feather
                       name="maximize"
-                      size={15}
+                      size={14}
                       color={activeTab === 'scan' ? '#0284C7' : '#64748B'}
                     />
                     <Text
@@ -314,20 +442,153 @@ export default function BottomSheetActionScreen() {
                         styles.tabNavText,
                         activeTab === 'scan' && styles.tabNavTextActive,
                       ]}
+                      numberOfLines={1}
                     >
-                      Scan Nota (AI)
+                      Scan Nota
                     </Text>
                   </Pressable>
                 </View>
 
-                {/* 4. KONTEN BOTTOM SLIDER */}
-                {activeTab === 'catat' ? (
-                  /* ================= TAB CATAT MANUAL ================= */
-                  <ScrollView
-                    style={styles.scrollContent}
-                    showsVerticalScrollIndicator={false}
-                    keyboardShouldPersistTaps="handled"
+                {/* 4. KONTEN BOTTOM SLIDER (ANIMATED HORIZONTAL PAGER) */}
+                <View
+                  style={[styles.pagerViewport, { height: Math.min(screenHeight * 0.56, 460) }]}
+                  onLayout={(e) => handleSheetLayout(e.nativeEvent.layout.width)}
+                >
+                  <Animated.View
+                    style={[
+                      styles.pagerTrack,
+                      { width: sheetWidth * 3 },
+                      rPagerStyle,
+                    ]}
                   >
+                    {/* ================= TAB 1: CHAT AI (DEFAULT) ================= */}
+                    <View style={[styles.pagerPage, { width: sheetWidth }]}>
+                      <View style={styles.chatContainer}>
+                        <ScrollView
+                          ref={chatScrollRef}
+                          style={styles.chatMessagesScroll}
+                          contentContainerStyle={styles.chatMessagesContent}
+                          showsVerticalScrollIndicator={false}
+                          keyboardShouldPersistTaps="handled"
+                        >
+                          {chatMessages.map((msg) => {
+                            const isUser = msg.sender === 'user';
+                            return (
+                              <View
+                                key={msg.id}
+                                style={[
+                                  styles.chatBubbleRow,
+                                  isUser ? styles.chatBubbleRowUser : styles.chatBubbleRowAi,
+                                ]}
+                              >
+                                {!isUser && (
+                                  <View style={styles.chatAiAvatar}>
+                                    <MaterialCommunityIcons
+                                      name="robot-happy-outline"
+                                      size={16}
+                                      color="#0284C7"
+                                    />
+                                  </View>
+                                )}
+                                <View
+                                  style={[
+                                    styles.chatBubble,
+                                    isUser ? styles.chatBubbleUser : styles.chatBubbleAi,
+                                  ]}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.chatBubbleText,
+                                      isUser ? styles.chatBubbleTextUser : styles.chatBubbleTextAi,
+                                    ]}
+                                  >
+                                    {msg.text}
+                                  </Text>
+                                  <Text
+                                    style={[
+                                      styles.chatBubbleTime,
+                                      isUser ? styles.chatBubbleTimeUser : styles.chatBubbleTimeAi,
+                                    ]}
+                                  >
+                                    {msg.time}
+                                  </Text>
+                                </View>
+                              </View>
+                            );
+                          })}
+
+                          {isAiThinking && (
+                            <View style={[styles.chatBubbleRow, styles.chatBubbleRowAi]}>
+                              <View style={styles.chatAiAvatar}>
+                                <MaterialCommunityIcons
+                                  name="robot-happy-outline"
+                                  size={16}
+                                  color="#0284C7"
+                                />
+                              </View>
+                              <View style={[styles.chatBubble, styles.chatBubbleAi, styles.chatThinkingBubble]}>
+                                <ActivityIndicator size="small" color="#0284C7" />
+                                <Text style={styles.chatThinkingText}>AI sedang berpikir...</Text>
+                              </View>
+                            </View>
+                          )}
+                        </ScrollView>
+
+                        {/* Quick Prompt Suggestions */}
+                        <ScrollView
+                          horizontal
+                          showsHorizontalScrollIndicator={false}
+                          keyboardShouldPersistTaps="always"
+                          style={styles.quickPromptsScroll}
+                          contentContainerStyle={styles.quickPromptsContent}
+                        >
+                          {QUICK_AI_PROMPTS.map((prompt) => (
+                            <Pressable
+                              key={prompt}
+                              onPress={() => handleSendChat(prompt)}
+                              style={styles.quickPromptChip}
+                            >
+                              <MaterialCommunityIcons name="lightning-bolt" size={12} color="#0284C7" />
+                              <Text style={styles.quickPromptText}>{prompt}</Text>
+                            </Pressable>
+                          ))}
+                        </ScrollView>
+
+                        {/* Chat Input Bar */}
+                        <View style={styles.chatInputWrapper}>
+                          <TextInput
+                            value={chatInput}
+                            onChangeText={setChatInput}
+                            placeholder="Ketik transaksi atau tanya AI..."
+                            placeholderTextColor="#94A3B8"
+                            style={styles.chatTextInput}
+                            returnKeyType="send"
+                            onSubmitEditing={() => handleSendChat()}
+                          />
+                          <Pressable
+                            onPress={() => handleSendChat()}
+                            disabled={!chatInput.trim() || isAiThinking}
+                            style={[
+                              styles.chatSendButton,
+                              {
+                                backgroundColor:
+                                  chatInput.trim() && !isAiThinking ? '#0284C7' : '#CBD5E1',
+                              },
+                            ]}
+                          >
+                            <Feather name="send" size={16} color="#FFFFFF" />
+                          </Pressable>
+                        </View>
+                      </View>
+                    </View>
+
+                    {/* ================= TAB 2: CATAT MANUAL ================= */}
+                    <View style={[styles.pagerPage, { width: sheetWidth }]}>
+                      <ScrollView
+                        style={styles.scrollContent}
+                        showsVerticalScrollIndicator={false}
+                        keyboardShouldPersistTaps="handled"
+                      >
                     {/* A. Toggle Pemasukan / Pengeluaran */}
                     <View style={styles.typeToggleWrapper}>
                       <Pressable
@@ -629,10 +890,12 @@ export default function BottomSheetActionScreen() {
                     </Pressable>
 
                     <View style={{ height: 20 }} />
-                  </ScrollView>
-                ) : (
-                  /* ================= TAB SCAN NOTA (AI) ================= */
-                  <View style={styles.scannerWrapper}>
+                      </ScrollView>
+                    </View>
+
+                    {/* ================= TAB 3: SCAN NOTA (AI) ================= */}
+                    <View style={[styles.pagerPage, { width: sheetWidth }]}>
+                      <View style={styles.scannerWrapper}>
                     <View style={styles.cameraBox}>
                       
                       {/* Top Bar Camera View */}
@@ -684,9 +947,11 @@ export default function BottomSheetActionScreen() {
                         <Text style={styles.cameraBottomHint}>Sentuh untuk foto struk</Text>
                       </View>
 
+                        </View>
+                      </View>
                     </View>
-                  </View>
-                )}
+                  </Animated.View>
+                </View>
 
               </Animated.View>
 
@@ -715,6 +980,7 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 32,
     borderTopRightRadius: 32,
     maxHeight: '90%',
+    flexShrink: 1,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: -4 },
     shadowOpacity: 0.15,
@@ -804,6 +1070,7 @@ const styles = StyleSheet.create({
   /* SCROLL CONTENT */
   scrollContent: {
     paddingHorizontal: 20,
+    flexShrink: 1,
   },
 
   /* TOGGLE PEMASUKAN / PENGELUARAN */
@@ -1104,5 +1371,154 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
     fontSize: 10,
     fontFamily: 'Nunito_600SemiBold',
+  },
+
+  /* PAGER & SLIDE ANIMATION */
+  pagerViewport: {
+    width: '100%',
+    overflow: 'hidden',
+    flexShrink: 1,
+  },
+  pagerTrack: {
+    flexDirection: 'row',
+    flex: 1,
+  },
+  pagerPage: {
+    height: '100%',
+  },
+
+  /* CHAT AI STYLES */
+  chatContainer: {
+    flex: 1,
+    paddingHorizontal: 20,
+    justifyContent: 'space-between',
+  },
+  chatMessagesScroll: {
+    flex: 1,
+  },
+  chatMessagesContent: {
+    paddingVertical: 8,
+    gap: 12,
+  },
+  chatBubbleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 8,
+  },
+  chatBubbleRowUser: {
+    justifyContent: 'flex-end',
+  },
+  chatBubbleRowAi: {
+    justifyContent: 'flex-start',
+  },
+  chatAiAvatar: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chatBubble: {
+    maxWidth: '80%',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 18,
+  },
+  chatBubbleUser: {
+    backgroundColor: '#0284C7',
+    borderBottomRightRadius: 4,
+  },
+  chatBubbleAi: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2EAF3',
+    borderBottomLeftRadius: 4,
+  },
+  chatThinkingBubble: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  chatThinkingText: {
+    fontSize: 12,
+    fontFamily: 'Nunito_600SemiBold',
+    color: '#64748B',
+  },
+  chatBubbleText: {
+    fontSize: 13,
+    lineHeight: 19,
+    fontFamily: 'Nunito_600SemiBold',
+  },
+  chatBubbleTextUser: {
+    color: '#FFFFFF',
+  },
+  chatBubbleTextAi: {
+    color: '#0F172A',
+  },
+  chatBubbleTime: {
+    fontSize: 10,
+    fontFamily: 'Nunito_600SemiBold',
+    marginTop: 4,
+    alignSelf: 'flex-end',
+  },
+  chatBubbleTimeUser: {
+    color: 'rgba(255, 255, 255, 0.75)',
+  },
+  chatBubbleTimeAi: {
+    color: '#94A3B8',
+  },
+  quickPromptsScroll: {
+    flexGrow: 0,
+    marginTop: 8,
+    marginBottom: 10,
+  },
+  quickPromptsContent: {
+    gap: 8,
+    paddingRight: 8,
+  },
+  quickPromptChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
+  },
+  quickPromptText: {
+    fontSize: 12,
+    fontFamily: 'Nunito_700Bold',
+    color: '#0369A1',
+  },
+  chatInputWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2EAF3',
+    borderRadius: 24,
+    paddingLeft: 16,
+    paddingRight: 6,
+    paddingVertical: 6,
+    gap: 8,
+  },
+  chatTextInput: {
+    flex: 1,
+    fontSize: 14,
+    fontFamily: 'Nunito_600SemiBold',
+    color: '#0F172A',
+    paddingVertical: 6,
+  },
+  chatSendButton: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });
