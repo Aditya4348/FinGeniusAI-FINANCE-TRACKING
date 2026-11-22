@@ -309,15 +309,15 @@ export default function OverviewScreen() {
                 onRetry={() => refetchBudgetStatus()}
               />
             </View>
-          ) : (
+          ) : budgetStatus?.is_limit_enabled ? (
             <Pressable onPress={() => router.push("/ProfilePage/LimitDay")}>
               <DailyBudgetCard
-                remaining={censor(formatRupiah(budgetStatus?.remaining_today ?? 0))}
-                total={censor(formatRupiah(budgetStatus?.daily_limit ?? 0))}
-                percentage={Math.round(budgetStatus?.percentage_used ?? 0)}
+                remaining={censor(formatRupiah(budgetStatus.remaining_today ?? 0))}
+                total={censor(formatRupiah(budgetStatus.daily_limit ?? 0))}
+                percentage={Math.round(budgetStatus.percentage_used ?? 0)}
               />
             </Pressable>
-          )}
+          ) : null}
 
           {isWalletsLoading ? (
             <>

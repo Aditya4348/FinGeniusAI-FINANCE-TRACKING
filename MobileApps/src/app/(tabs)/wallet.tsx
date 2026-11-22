@@ -10,12 +10,14 @@ import {
   RefreshControl,
   KeyboardAvoidingView,
   Platform,
+  Animated,
+  PanResponder,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
 import { BlurView } from "expo-blur";
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useRupiahInput } from "@/hooks/useRupiahInput";
 import { useAuth } from "@/context/AuthContext";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -41,6 +43,85 @@ function resolveWalletIcon(icon: string): any {
 function formatRupiah(amount: string | number): string {
   const num = Number(amount || 0);
   return `Rp ${Math.round(num).toLocaleString("id-ID")}`;
+}
+
+/** Bottom sheet modal yang mendukung gestur geser ke bawah pada area handle untuk menutup. */
+function DraggableSheet({
+  visible,
+  onClose,
+  paddingBottom,
+  header,
+  children,
+}: {
+  visible: boolean;
+  onClose: () => void;
+  paddingBottom: number;
+  header?: ReactNode;
+  children: ReactNode;
+}) {
+  const translateY = useRef(new Animated.Value(0)).current;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (visible) {
+      translateY.setValue(0);
+    }
+  }, [visible, translateY]);
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: (_, gesture) =>
+        gesture.dy > 4 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+      onPanResponderMove: (_, gesture) => {
+        if (gesture.dy > 0) {
+          translateY.setValue(gesture.dy);
+        }
+      },
+      onPanResponderRelease: (_, gesture) => {
+        if (gesture.dy > 90 || gesture.vy > 0.8) {
+          Animated.timing(translateY, {
+            toValue: 500,
+            duration: 180,
+            useNativeDriver: true,
+          }).start(() => {
+            onCloseRef.current();
+          });
+        } else {
+          Animated.spring(translateY, {
+            toValue: 0,
+            useNativeDriver: true,
+            bounciness: 6,
+          }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.spring(translateY, {
+          toValue: 0,
+          useNativeDriver: true,
+        }).start();
+      },
+    }),
+  ).current;
+
+  return (
+    <Animated.View
+      className="w-full bg-white rounded-t-[32px] pt-3 px-6 shadow-xl"
+      style={{
+        maxHeight: "88%",
+        flexShrink: 1,
+        paddingBottom,
+        transform: [{ translateY }],
+      }}
+    >
+      <View {...panResponder.panHandlers} className="pt-1 pb-3">
+        <View className="w-12 h-1.5 bg-[#E2EAF3] rounded-full self-center mb-4" />
+        {header}
+      </View>
+      {children}
+    </Animated.View>
+  );
 }
 
 export default function WalletScreen() {
@@ -518,6 +599,7 @@ export default function WalletScreen() {
       <Modal
         visible={isAddModalVisible}
         transparent={true}
+        statusBarTranslucent={true}
         animationType="fade"
         onRequestClose={() => {
           setIsAddModalVisible(false);
@@ -525,8 +607,8 @@ export default function WalletScreen() {
         }}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : "height"}
-          className="flex-1 justify-end"
+          behavior="padding"
+          style={{ flex: 1, justifyContent: "flex-end" }}
         >
           <BlurView intensity={40} tint="dark" style={StyleSheet.absoluteFill} />
 
@@ -538,22 +620,23 @@ export default function WalletScreen() {
             }}
           />
 
-          <View
-            className="w-full bg-white rounded-t-[32px] pt-4 px-6 shadow-xl"
-            style={{
-              maxHeight: "88%",
-              paddingBottom: Math.max(insets.bottom + 16, 28),
+          <DraggableSheet
+            visible={isAddModalVisible}
+            onClose={() => {
+              setIsAddModalVisible(false);
+              resetAddForm();
             }}
+            paddingBottom={Math.max(insets.bottom + 16, 28)}
+            header={
+              <Text className="text-[20px] font-['Nunito_800ExtraBold'] text-[#0F172A] text-center">
+                Tambah Rekening Baru
+              </Text>
+            }
           >
-            <View className="w-12 h-1.5 bg-[#E2EAF3] rounded-full self-center mb-6" />
-
             <ScrollView
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
             >
-              <Text className="text-[20px] font-['Nunito_800ExtraBold'] text-[#0F172A] mb-5 text-center">
-                Tambah Rekening Baru
-              </Text>
 
           <Text className="text-[12px] font-['Nunito_700Bold'] text-[#374151] mb-1.5 ml-1">
             Nama Rekening / Bank
@@ -563,6 +646,7 @@ export default function WalletScreen() {
               value={name}
               onChangeText={setName}
               placeholder="Contoh: BCA Pribadi, DANA"
+              placeholderTextColor="#94A3B8"
               className="flex-1 text-[15px] font-['Nunito_600SemiBold'] text-[#111827]"
             />
           </View>
@@ -595,6 +679,7 @@ export default function WalletScreen() {
               onChangeText={balanceInput.onChangeText}
               keyboardType="numeric"
               placeholder="Contoh: Rp 1.500.000"
+              placeholderTextColor="#94A3B8"
               className="flex-1 text-[15px] font-['Nunito_600SemiBold'] text-[#111827]"
             />
           </View>
@@ -608,6 +693,7 @@ export default function WalletScreen() {
               onChangeText={setNumber}
               keyboardType="number-pad"
               placeholder="Contoh: 1234567890"
+              placeholderTextColor="#94A3B8"
               className="flex-1 text-[15px] font-['Nunito_600SemiBold'] text-[#111827]"
             />
           </View>
@@ -634,7 +720,7 @@ export default function WalletScreen() {
             </LinearGradient>
           </Pressable>
             </ScrollView>
-          </View>
+          </DraggableSheet>
         </KeyboardAvoidingView>
       </Modal>
 
@@ -642,36 +728,38 @@ export default function WalletScreen() {
       <Modal
         visible={isTopUpModalVisible}
         transparent={true}
+        statusBarTranslucent={true}
         animationType="slide"
         onRequestClose={() => setIsTopUpModalVisible(false)}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : "height"}
-          className="flex-1 justify-end"
+          behavior="padding"
+          style={{ flex: 1, justifyContent: "flex-end" }}
         >
           <BlurView intensity={40} tint="dark" style={StyleSheet.absoluteFill} />
           <Pressable
             style={StyleSheet.absoluteFill}
             onPress={() => setIsTopUpModalVisible(false)}
           />
-          <View
-            className="w-full bg-white rounded-t-[32px] pt-4 px-6 shadow-xl"
-            style={{
-              maxHeight: "88%",
-              paddingBottom: Math.max(insets.bottom + 16, 28),
-            }}
+          <DraggableSheet
+            visible={isTopUpModalVisible}
+            onClose={() => setIsTopUpModalVisible(false)}
+            paddingBottom={Math.max(insets.bottom + 16, 28)}
+            header={
+              <>
+                <Text className="text-[20px] font-['Nunito_800ExtraBold'] text-[#0F172A] mb-1 text-center">
+                  Top Up Saldo
+                </Text>
+                <Text className="text-[13px] font-['Nunito_600SemiBold'] text-[#64748B] text-center">
+                  {selectedTopUpWallet?.name}
+                </Text>
+              </>
+            }
           >
-            <View className="w-12 h-1.5 bg-[#E2EAF3] rounded-full self-center mb-6" />
             <ScrollView
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
             >
-              <Text className="text-[20px] font-['Nunito_800ExtraBold'] text-[#0F172A] mb-1 text-center">
-                Top Up Saldo
-              </Text>
-          <Text className="text-[13px] font-['Nunito_600SemiBold'] text-[#64748B] mb-5 text-center">
-            {selectedTopUpWallet?.name}
-          </Text>
 
           <Text className="text-[12px] font-['Nunito_700Bold'] text-[#374151] mb-1.5 ml-1">
             Nominal
@@ -682,6 +770,7 @@ export default function WalletScreen() {
               onChangeText={topUpAmount.onChangeText}
               keyboardType="numeric"
               placeholder="Contoh: Rp 500.000"
+              placeholderTextColor="#94A3B8"
               className="flex-1 text-[16px] font-['Nunito_700Bold'] text-[#111827]"
             />
           </View>
@@ -694,6 +783,7 @@ export default function WalletScreen() {
               value={topUpNote}
               onChangeText={setTopUpNote}
               placeholder="Contoh: Tambahan modal"
+              placeholderTextColor="#94A3B8"
               className="flex-1 text-[15px] font-['Nunito_600SemiBold'] text-[#111827]"
             />
           </View>
@@ -720,7 +810,7 @@ export default function WalletScreen() {
             </LinearGradient>
           </Pressable>
             </ScrollView>
-          </View>
+          </DraggableSheet>
         </KeyboardAvoidingView>
       </Modal>
 
@@ -728,33 +818,33 @@ export default function WalletScreen() {
       <Modal
         visible={isTransferModalVisible}
         transparent={true}
+        statusBarTranslucent={true}
         animationType="slide"
         onRequestClose={() => setIsTransferModalVisible(false)}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : "height"}
-          className="flex-1 justify-end"
+          behavior="padding"
+          style={{ flex: 1, justifyContent: "flex-end" }}
         >
           <BlurView intensity={40} tint="dark" style={StyleSheet.absoluteFill} />
           <Pressable
             style={StyleSheet.absoluteFill}
             onPress={() => setIsTransferModalVisible(false)}
           />
-          <View
-            className="w-full bg-white rounded-t-[32px] pt-4 px-6 shadow-xl"
-            style={{
-              maxHeight: "88%",
-              paddingBottom: Math.max(insets.bottom + 16, 28),
-            }}
+          <DraggableSheet
+            visible={isTransferModalVisible}
+            onClose={() => setIsTransferModalVisible(false)}
+            paddingBottom={Math.max(insets.bottom + 16, 28)}
+            header={
+              <Text className="text-[20px] font-['Nunito_800ExtraBold'] text-[#0F172A] text-center">
+                Transfer Antar Dompet
+              </Text>
+            }
           >
-            <View className="w-12 h-1.5 bg-[#E2EAF3] rounded-full self-center mb-6" />
             <ScrollView
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
             >
-              <Text className="text-[20px] font-['Nunito_800ExtraBold'] text-[#0F172A] mb-5 text-center">
-                Transfer Antar Dompet
-              </Text>
 
           <Text className="text-[12px] font-['Nunito_700Bold'] text-[#374151] mb-2 ml-1">
             Dari Dompet
@@ -807,6 +897,7 @@ export default function WalletScreen() {
               onChangeText={transferAmount.onChangeText}
               keyboardType="numeric"
               placeholder="Contoh: Rp 250.000"
+              placeholderTextColor="#94A3B8"
               className="flex-1 text-[16px] font-['Nunito_700Bold'] text-[#111827]"
             />
           </View>
@@ -819,6 +910,7 @@ export default function WalletScreen() {
               value={transferNote}
               onChangeText={setTransferNote}
               placeholder="Contoh: Pindah saldo belanja"
+              placeholderTextColor="#94A3B8"
               className="flex-1 text-[15px] font-['Nunito_600SemiBold'] text-[#111827]"
             />
           </View>
@@ -845,7 +937,7 @@ export default function WalletScreen() {
             </LinearGradient>
           </Pressable>
             </ScrollView>
-          </View>
+          </DraggableSheet>
         </KeyboardAvoidingView>
       </Modal>
     </View>
