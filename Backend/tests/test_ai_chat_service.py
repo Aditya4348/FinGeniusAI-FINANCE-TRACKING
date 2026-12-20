@@ -16,7 +16,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
 from app.models import AIMappingRule, Category, User, Wallet
-from app.schemas.ai import AIChatRequest, AITextParseRequest
+from app.schemas.ai import AIChatRequest, AIChatTransactionDraft, AITextParseRequest
 from app.service import ai_service
 from app.service.ai_service import AIService, _ChatLLMResult, _ParseTextLLMResult
 
@@ -206,6 +206,95 @@ class AIServiceParseAndChatTestCase(unittest.TestCase):
         self.assertEqual(contents[1].role, "model")
         self.assertIn("GoPay", system_instruction)
         self.assertNotIn("Mandiri", system_instruction)
+
+    # ---------------- dompet & konfirmasi ----------------
+    def test_chat_without_wallet_asks_which_wallet(self):
+        llm = _ChatLLMResult(
+            intent="record_transaction", reply="Oke", title="Beli kopi",
+            amount=40000, type="expense", wallet_id=None, confidence_score=0.8,
+        )
+        with self._mock_llm(llm):
+            result = AIService.chat(self.db, self.user, AIChatRequest(message="Beli kopi 40ribu"))
+
+        self.assertEqual(result.intent, "clarification")
+        self.assertEqual(result.missing_fields, ["wallet"])
+        self.assertIn("pakai apa", result.reply)
+        self.assertCountEqual(result.quick_replies, ["GoPay", "BCA"])
+        self.assertIsNotNone(result.transaction_draft)
+        self.assertIsNone(result.transaction_draft.suggested_wallet_id)
+        self.assertEqual(result.transaction_draft.suggested_category_id, self.food.id)
+
+    def test_pending_draft_wallet_answer_completes_without_gemini(self):
+        pending = AIChatTransactionDraft(
+            title="Beli kopi", amount=Decimal("40000"), type="expense",
+            suggested_category_id=self.food.id,
+        )
+        with patch.object(AIService, "_generate_structured") as mocked:
+            result = AIService.chat(
+                self.db, self.user, AIChatRequest(message="GoPay", pending_draft=pending)
+            )
+
+        mocked.assert_not_called()
+        self.assertEqual(result.intent, "record_transaction")
+        self.assertEqual(result.missing_fields, [])
+        self.assertEqual(result.transaction_draft.suggested_wallet_id, self.gopay.id)
+        self.assertEqual(result.transaction_draft.suggested_category_id, self.food.id)
+
+    def test_pending_draft_rejects_foreign_wallet_id(self):
+        pending = AIChatTransactionDraft(
+            title="Beli kopi", amount=Decimal("40000"), type="expense",
+            suggested_wallet_id=self.other_wallet.id,
+        )
+        with patch.object(AIService, "_generate_structured") as mocked:
+            result = AIService.chat(
+                self.db, self.user, AIChatRequest(message="ya", pending_draft=pending)
+            )
+
+        mocked.assert_not_called()
+        self.assertEqual(result.missing_fields, ["wallet"])
+
+    def test_single_wallet_is_used_automatically(self):
+        self.db.delete(self.bca)
+        self.db.commit()
+        llm = _ChatLLMResult(
+            intent="record_transaction", reply="Oke", title="Beli kopi",
+            amount=40000, type="expense", confidence_score=0.8,
+        )
+        with self._mock_llm(llm):
+            result = AIService.chat(self.db, self.user, AIChatRequest(message="Beli kopi 40ribu"))
+
+        self.assertEqual(result.intent, "record_transaction")
+        self.assertEqual(result.transaction_draft.suggested_wallet_id, self.gopay.id)
+
+    def test_low_confidence_asks_confirmation_then_yes_continues(self):
+        llm = _ChatLLMResult(
+            intent="record_transaction", reply="Oke", title="Jajan",
+            amount=15000, type="expense", wallet_id=str(self.gopay.id), confidence_score=0.3,
+        )
+        with self._mock_llm(llm):
+            first = AIService.chat(self.db, self.user, AIChatRequest(message="jjn 15 gpy"))
+
+        self.assertEqual(first.intent, "clarification")
+        self.assertEqual(first.missing_fields, ["confirmation"])
+        self.assertIn("?", first.reply)
+
+        with patch.object(AIService, "_generate_structured") as mocked:
+            second = AIService.chat(
+                self.db, self.user,
+                AIChatRequest(message="Ya, benar", pending_draft=first.transaction_draft),
+            )
+        mocked.assert_not_called()
+        self.assertEqual(second.intent, "record_transaction")
+        self.assertEqual(second.transaction_draft.suggested_wallet_id, self.gopay.id)
+
+    def test_negative_answer_cancels_pending_draft(self):
+        pending = AIChatTransactionDraft(title="Jajan", amount=Decimal("15000"), type="expense")
+        with patch.object(AIService, "_generate_structured") as mocked:
+            result = AIService.chat(
+                self.db, self.user, AIChatRequest(message="Bukan", pending_draft=pending)
+            )
+        mocked.assert_not_called()
+        self.assertIsNone(result.transaction_draft)
 
     # ---------------- konfigurasi ----------------
     def test_missing_api_key_raises_503(self):

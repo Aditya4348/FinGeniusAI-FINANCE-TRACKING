@@ -58,21 +58,11 @@ export interface AIReceiptScanResponse {
   confidence_score: number;
 }
 
- export interface  AIChatRequest {
-  message: string;
-  history?: { role: 'user' | 'assistant'; message: string }[];
-}
-
 export type AIChatIntent = 'record_transaction' | 'financial_qa' | 'clarification';
 
 export interface AIChatHistoryItem {
   role: 'user' | 'assistant';
   content: string;
-}
-
-export interface AIChatRequest {
-  message: string;
-  history?: AIChatHistoryItem[] | null;
 }
 
 export interface AIChatTransactionDraft {
@@ -86,10 +76,20 @@ export interface AIChatTransactionDraft {
   note: string | null;
 }
 
+export interface AIChatRequest {
+  message: string;
+  history?: AIChatHistoryItem[] | null;
+  pending_draft?: AIChatTransactionDraft | null;
+}
+
+export type AIChatMissingField = 'wallet' | 'confirmation';
+
 export interface AIChatResponse {
   intent: AIChatIntent;
   reply: string;
   transaction_draft: AIChatTransactionDraft | null;
   confidence_score: number;
+  missing_fields: AIChatMissingField[];
+  quick_replies: string[];
 }
 

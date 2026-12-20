@@ -85,14 +85,6 @@ class AIMappingRuleResponse(AIMappingRuleBase):
     updated_at: datetime
 
 
-class AIChatRequest(BaseModel):
-    """Permintaan untuk Mengirim Pesan ke Model Ai Chat"""
-
-    message: str = Field(..., min_length=1, max_length=500, description="Pesan yang dikirim ke model AI Chat")
-    history: list[dict[str, str]] | None = Field(
-        None, description="Riwayat percakapan sebelumnya dalam format [{'role': 'user'|'assistant', 'content': '...'}]"
-    )
-
 class AIChatTransactionDraft(BaseModel):
     """Draft transaksi yang dihasilkan dari percakapan AI Chat."""
 
@@ -105,6 +97,18 @@ class AIChatTransactionDraft(BaseModel):
     suggested_wallet_name: str | None = None
     note: str | None = Field(None, description="Catatan tambahan untuk transaksi yang diusulkan")
 
+class AIChatRequest(BaseModel):
+    """Permintaan untuk Mengirim Pesan ke Model Ai Chat"""
+
+    message: str = Field(..., min_length=1, max_length=500, description="Pesan yang dikirim ke model AI Chat")
+    history: list[dict[str, str]] | None = Field(
+        None, description="Riwayat percakapan sebelumnya dalam format [{'role': 'user'|'assistant', 'content': '...'}]"
+    )
+    pending_draft: AIChatTransactionDraft | None = Field(
+        None, description="Draft dari balasan sebelumnya yang masih menunggu jawaban user (dompet/konfirmasi)"
+    )
+
+
 class AIChatResponse(BaseModel):
     """Hasil percakapan dengan model AI Chat, termasuk draft transaksi jika ada."""
 
@@ -114,5 +118,11 @@ class AIChatResponse(BaseModel):
     reply: str = Field(..., description="Balasan dari model AI Chat")
     transaction_draft: AIChatTransactionDraft | None = None
     confidence_score: float = Field(0.0, ge=0.0, le=1.0, description="Tingkat keyakinan AI (0-1)")
+    missing_fields: list[Literal["wallet", "confirmation"]] = Field(
+        default_factory=list, description="Data yang masih perlu dijawab user sebelum draft bisa disimpan"
+    )
+    quick_replies: list[str] = Field(
+        default_factory=list, description="Pilihan jawaban cepat untuk ditampilkan sebagai tombol"
+    )
 
     

@@ -73,8 +73,8 @@ Dokumen ini adalah panduan terstruktur per-sprint untuk membangun fitur kecerdas
   - `POST /api/v1/ai/parse-text` — endpoint parsing teks tunggal (`AITextParseRequest` -> `AITextParseResponse`).
 
 ### 2.3. MobileApps — Hubungkan Tab Chat AI (`ai-input.tsx`)
-- [ ] Tambahkan method `chat(payload)` dan `parseText(payload)` di `MobileApps/src/services/ai.service.ts`.
-- [ ] Perbarui tab **Chat AI** di `MobileApps/src/app/ai-input.tsx`:
+- [x] Tambahkan method `chat(payload)` dan `parseText(payload)` di `MobileApps/src/services/ai.service.ts`.
+- [x] Perbarui tab **Chat AI** di `MobileApps/src/app/ai-input.tsx`:
   - Ganti simulasi `setTimeout` pada `handleSendChat` dengan pemanggilan mutasi ke `POST /api/v1/ai/chat`.
   - Jika balasan AI memiliki `intent === "record_transaction"` dan `transaction_draft`:
     - Render **Kartu Pratinjau Transaksi** di dalam bubble chat AI (menampilkan nominal, tipe, dompet, kategori, judul).

@@ -42,7 +42,12 @@ import { CategoryResponse } from '@/types/category';
 import { WalletResponse } from '@/types/wallet';
 import { TransactionCreate } from '@/types/transaction';
 import { aiService } from '@/services/ai.service';
-import { AIChatHistoryItem, AIChatIntent, AIChatTransactionDraft } from '@/types/ai';
+import {
+  AIChatHistoryItem,
+  AIChatIntent,
+  AIChatMissingField,
+  AIChatTransactionDraft,
+} from '@/types/ai';
 
 type TabKey = 'chat' | 'catat' | 'scan';
 
@@ -59,6 +64,8 @@ interface ChatMessage {
   time: string;
   intent?: AIChatIntent;
   draft?: AIChatTransactionDraft | null;
+  missingFields?: AIChatMissingField[];
+  quickReplies?: string[];
   isError?: boolean;
   retryText?: string;
 }
@@ -211,6 +218,9 @@ export default function BottomSheetActionScreen() {
     mutationFn: aiService.chat,
   });
 
+  // Draft yang masih menunggu jawaban user (pilih dompet / konfirmasi)
+  const [pendingDraft, setPendingDraft] = useState<AIChatTransactionDraft | null>(null);
+
   const handleSendChat = (overrideText?: string, isRetry = false) => {
     const text = (overrideText ?? chatInput).trim();
     if (!text || isAiThinking) return;
@@ -232,13 +242,17 @@ export default function BottomSheetActionScreen() {
     scrollChatToEnd();
 
     chatMutation.mutate(
-      { message: text, history },
+      { message: text, history, pending_draft: pendingDraft },
       {
         onSuccess: (res) => {
+          const missingFields = res.missing_fields ?? [];
+          setPendingDraft(missingFields.length > 0 ? res.transaction_draft : null);
           appendAiMessage({
             text: res.reply,
             intent: res.intent,
-            draft: res.intent === 'record_transaction' ? res.transaction_draft : null,
+            draft: res.transaction_draft,
+            missingFields,
+            quickReplies: res.quick_replies ?? [],
           });
         },
         onError: (err: Error) => {
@@ -621,7 +635,7 @@ export default function BottomSheetActionScreen() {
                                   >
                                     {msg.time}
                                   </Text>
-                                  {!isUser && msg.draft && (
+                                  {!isUser && msg.draft && (msg.missingFields ?? []).length === 0 && (
                                     <View style={styles.draftCard}>
                                       <View style={styles.draftHeaderRow}>
                                         <Text style={styles.draftTitle} numberOfLines={1}>
@@ -693,6 +707,22 @@ export default function BottomSheetActionScreen() {
                                       )}
                                     </View>
                                   )}
+                                  {!isUser &&
+                                    (msg.quickReplies ?? []).length > 0 &&
+                                    msg.id === chatMessages[chatMessages.length - 1]?.id && (
+                                      <View style={styles.quickReplyRow}>
+                                        {(msg.quickReplies ?? []).map((reply) => (
+                                          <Pressable
+                                            key={reply}
+                                            onPress={() => handleSendChat(reply)}
+                                            disabled={isAiThinking}
+                                            style={styles.quickReplyChip}
+                                          >
+                                            <Text style={styles.quickReplyText}>{reply}</Text>
+                                          </Pressable>
+                                        ))}
+                                      </View>
+                                    )}
                                   {!isUser && msg.isError && msg.retryText && (
                                     <Pressable
                                       onPress={() => handleRetryChat(msg)}
@@ -1708,6 +1738,25 @@ const styles = StyleSheet.create({
     fontFamily: 'Nunito_700Bold',
     color: '#059669',
     marginLeft: 6,
+  },
+  quickReplyRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    marginTop: 10,
+    gap: 8,
+  },
+  quickReplyChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 14,
+    backgroundColor: '#E0F2FE',
+    borderWidth: 1,
+    borderColor: '#BAE6FD',
+  },
+  quickReplyText: {
+    fontSize: 12,
+    fontFamily: 'Nunito_700Bold',
+    color: '#0369A1',
   },
   chatRetryButton: {
     flexDirection: 'row',

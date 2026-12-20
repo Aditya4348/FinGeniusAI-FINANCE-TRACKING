@@ -35,6 +35,9 @@ from app.service.transaction_service import TransactionService
 
 GEMINI_TIMEOUT_MS = 30_000
 CHAT_HISTORY_LIMIT = 10
+LOW_CONFIDENCE_THRESHOLD = 0.5
+AFFIRMATIVE_WORDS = {"ya", "iya", "y", "yes", "ok", "oke", "okay", "benar", "betul", "bener", "sip", "setuju", "lanjut", "simpan"}
+NEGATIVE_WORDS = {"bukan", "tidak", "nggak", "ngga", "gak", "enggak", "batal", "no", "salah", "jangan"}
 
 
 class _ParseTextLLMResult(BaseModel):
@@ -449,23 +452,149 @@ class AIService:
         )
 
     @staticmethod
+    def _format_rupiah(amount: Decimal) -> str:
+        return "Rp" + f"{int(amount):,}".replace(",", ".")
+
+    @staticmethod
+    def _is_affirmative(text: str) -> bool:
+        words = re.findall(r"\w+", text.lower())
+        return bool(words) and words[0] in AFFIRMATIVE_WORDS and len(words) <= 4
+
+    @staticmethod
+    def _is_negative(text: str) -> bool:
+        words = re.findall(r"\w+", text.lower())
+        return bool(words) and words[0] in NEGATIVE_WORDS and len(words) <= 4
+
+    @staticmethod
+    def _sanitize_pending_draft(
+        pending: AIChatTransactionDraft, context: dict
+    ) -> AIChatTransactionDraft:
+        """Pastikan ID kategori & dompet pada draft dari client memang milik user."""
+        categories = {str(c.id): c for c in context["categories"]}
+        wallets = {str(w.id): w for w in context["wallets"]}
+        category = categories.get(str(pending.suggested_category_id))
+        if category is not None and category.type != pending.type:
+            category = None
+        wallet = wallets.get(str(pending.suggested_wallet_id))
+        return pending.model_copy(
+            update={
+                "suggested_category_id": category.id if category else None,
+                "suggested_category_name": category.name if category else None,
+                "suggested_wallet_id": wallet.id if wallet else None,
+                "suggested_wallet_name": wallet.name if wallet else None,
+            }
+        )
+
+    @staticmethod
+    def _finalize_draft(
+        draft: AIChatTransactionDraft,
+        context: dict,
+        confidence: float,
+        reply: str | None = None,
+    ) -> AIChatResponse:
+        """Lengkapi dompet (auto bila hanya 1) atau tanyakan ke user bila belum diketahui."""
+        wallets = context["wallets"]
+        summary = f"{draft.title} {AIService._format_rupiah(draft.amount)}"
+
+        if draft.suggested_wallet_id is None:
+            if not wallets:
+                return AIChatResponse(
+                    intent="clarification",
+                    reply="Kamu belum punya dompet aktif. Tambahkan dompet dulu di menu Dompet, ya.",
+                    transaction_draft=None,
+                    confidence_score=confidence,
+                )
+            if len(wallets) == 1:
+                only = wallets[0]
+                draft = draft.model_copy(
+                    update={"suggested_wallet_id": only.id, "suggested_wallet_name": only.name}
+                )
+            else:
+                question = (
+                    "Kamu bayarnya pakai apa?"
+                    if draft.type == "expense"
+                    else "Uangnya masuk ke dompet mana?"
+                )
+                return AIChatResponse(
+                    intent="clarification",
+                    reply=f"Oke, {summary}. {question}",
+                    transaction_draft=draft,
+                    confidence_score=confidence,
+                    missing_fields=["wallet"],
+                    quick_replies=[w.name for w in wallets],
+                )
+
+        return AIChatResponse(
+            intent="record_transaction",
+            reply=reply or f"Siap! {summary} pakai {draft.suggested_wallet_name}. Mau langsung disimpan?",
+            transaction_draft=draft,
+            confidence_score=confidence,
+        )
+
+    @staticmethod
+    def _handle_pending_draft(
+        payload: AIChatRequest, context: dict
+    ) -> AIChatResponse | None:
+        """Jawaban user atas pertanyaan sebelumnya (pilih dompet / konfirmasi) tanpa memanggil Gemini."""
+        pending = AIService._sanitize_pending_draft(payload.pending_draft, context)
+        message = payload.message
+
+        if pending.suggested_wallet_id is None:
+            wallet = AIService._match_wallet(message, context["wallets"])
+            if wallet is not None:
+                pending = pending.model_copy(
+                    update={"suggested_wallet_id": wallet.id, "suggested_wallet_name": wallet.name}
+                )
+                return AIService._finalize_draft(pending, context, 0.95)
+
+        if AIService._is_affirmative(message):
+            return AIService._finalize_draft(pending, context, 0.9)
+
+        if AIService._is_negative(message):
+            return AIChatResponse(
+                intent="clarification",
+                reply="Baik, transaksinya tidak dicatat. Coba ketik ulang dengan detail yang benar, ya.",
+                transaction_draft=None,
+                confidence_score=1.0,
+            )
+
+        return None
+
+    @staticmethod
     def chat(db: Session, user: User, payload: AIChatRequest) -> AIChatResponse:
         """Chat AI: mencatat transaksi dari kalimat santai atau menjawab pertanyaan keuangan."""
         context = AIService._get_user_context(db, user)
+
+        # Lapis 1: jawaban atas pertanyaan sebelumnya (pilih dompet / konfirmasi)
+        if payload.pending_draft is not None:
+            handled = AIService._handle_pending_draft(payload, context)
+            if handled is not None:
+                return handled
+
         system_instruction = (
             "Kamu adalah FinGenius, asisten keuangan pribadi berbahasa Indonesia yang ramah dan ringkas. "
             "Tentukan intent pesan terakhir user:\n"
             "- record_transaction: user ingin mencatat pemasukan/pengeluaran yang nominalnya jelas. "
             "Isi field draft (title, amount, type, category_id, wallet_id, note). "
-            "Pilih category_id dan wallet_id HANYA dari daftar; jika tidak yakin isi null. "
-            "Prioritaskan kamus mapping user. reply berisi konfirmasi singkat.\n"
+            "Pilih category_id dan wallet_id HANYA dari daftar; jika dompet tidak disebut isi null "
+            "(JANGAN menebak dompet). Prioritaskan kamus mapping user. reply berisi konfirmasi singkat.\n"
             "- financial_qa: user bertanya soal kondisi keuangannya. Jawab HANYA berdasarkan data di bawah, "
             "sebutkan angka dalam format Rupiah. Jangan mengarang data. Field draft null.\n"
-            "- clarification: maksud user belum jelas atau nominal tidak disebut. Ajukan satu pertanyaan singkat.\n"
+            "- clarification: kamu TIDAK yakin maksud user (bahasa ambigu, typo berat, nominal tidak disebut, "
+            "atau tidak jelas pemasukan/pengeluaran). JANGAN menebak. Ulangi apa yang kamu tangkap lalu "
+            "ajukan SATU pertanyaan konfirmasi singkat, contoh: 'Maksudnya kamu beli kopi Rp40.000?'. "
+            "Jika ada tebakan transaksi, tetap isi title/amount/type.\n"
             "Pahami singkatan nominal (rb, k, jt, ceban, goceng). Jangan memberi saran investasi spesifik. "
-            "confidence_score 0-1.\n\n"
+            "confidence_score 0-1 (jujur: rendah bila ragu).\n\n"
             + AIService._build_context_prompt(context)
         )
+        if payload.pending_draft is not None:
+            pending = payload.pending_draft
+            system_instruction += (
+                "\nDRAFT TERTUNDA (menunggu jawaban user): "
+                f"{pending.title} {pending.amount} ({pending.type}). "
+                "Jika pesan user melengkapi draft ini, gunakan nilai draft untuk field yang tidak disebut.\n"
+            )
 
         contents: list = []
         for item in (payload.history or [])[-CHAT_HISTORY_LIMIT:]:
@@ -481,43 +610,72 @@ class AIService:
         result: _ChatLLMResult = AIService._generate_structured(
             system_instruction, contents, _ChatLLMResult
         )
-
-        intent = result.intent
-        draft: AIChatTransactionDraft | None = None
         confidence = max(0.0, min(1.0, result.confidence_score))
 
-        if intent == "record_transaction":
-            if result.amount is None or result.amount <= 0:
-                intent = "clarification"
-                reply = result.reply or "Berapa nominal transaksinya?"
-                return AIChatResponse(
-                    intent=intent, reply=reply, transaction_draft=None, confidence_score=confidence
+        if result.intent == "financial_qa":
+            return AIChatResponse(
+                intent="financial_qa", reply=result.reply, confidence_score=confidence
+            )
+
+        # Lengkapi dari draft tertunda bila Gemini tidak menyebut nominal baru
+        amount = result.amount
+        title, tx_type = result.title, result.type
+        if (amount is None or amount <= 0) and payload.pending_draft is not None:
+            amount = float(payload.pending_draft.amount)
+            title = title or payload.pending_draft.title
+            tx_type = tx_type or payload.pending_draft.type
+
+        if amount is None or amount <= 0:
+            return AIChatResponse(
+                intent="clarification",
+                reply=result.reply or "Berapa nominal transaksinya?",
+                confidence_score=confidence,
+            )
+
+        tx_type = tx_type or "expense"
+        category, wallet, rule_matched = AIService._resolve_suggestions(
+            payload.message, context, tx_type, result.category_id, result.wallet_id
+        )
+        if category is None and payload.pending_draft is not None:
+            pending = AIService._sanitize_pending_draft(payload.pending_draft, context)
+            if pending.type == tx_type and pending.suggested_category_id:
+                category = next(
+                    (c for c in context["categories"] if c.id == pending.suggested_category_id),
+                    None,
                 )
+        if rule_matched:
+            confidence = max(confidence, 0.9)
 
-            tx_type = result.type or "expense"
-            category, wallet, rule_matched = AIService._resolve_suggestions(
-                payload.message, context, tx_type, result.category_id, result.wallet_id
-            )
-            if rule_matched:
-                confidence = max(confidence, 0.9)
-            draft = AIChatTransactionDraft(
-                title=(result.title or payload.message).strip()[:100],
-                amount=Decimal(str(result.amount)),
-                type=tx_type,
-                suggested_category_id=category.id if category else None,
-                suggested_category_name=category.name if category else None,
-                suggested_wallet_id=wallet.id if wallet else None,
-                suggested_wallet_name=wallet.name if wallet else None,
-                note=result.note,
-            )
-
-        return AIChatResponse(
-            intent=intent,
-            reply=result.reply,
-            transaction_draft=draft,
-            confidence_score=confidence,
+        draft = AIChatTransactionDraft(
+            title=(title or payload.message).strip()[:100],
+            amount=Decimal(str(amount)),
+            type=tx_type,
+            suggested_category_id=category.id if category else None,
+            suggested_category_name=category.name if category else None,
+            suggested_wallet_id=wallet.id if wallet else None,
+            suggested_wallet_name=wallet.name if wallet else None,
+            note=result.note,
         )
 
+        # AI ragu → minta konfirmasi dulu, draft disimpan sebagai pending
+        if result.intent == "clarification" or confidence < LOW_CONFIDENCE_THRESHOLD:
+            reply = result.reply
+            if not reply or "?" not in reply:
+                reply = (
+                    f"Maksudnya kamu mencatat {draft.title} "
+                    f"{AIService._format_rupiah(draft.amount)}"
+                    f" ({'pengeluaran' if tx_type == 'expense' else 'pemasukan'})?"
+                )
+            return AIChatResponse(
+                intent="clarification",
+                reply=reply,
+                transaction_draft=draft,
+                confidence_score=confidence,
+                missing_fields=["confirmation"],
+                quick_replies=["Ya, benar", "Bukan"],
+            )
+
+        return AIService._finalize_draft(draft, context, confidence, result.reply)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
