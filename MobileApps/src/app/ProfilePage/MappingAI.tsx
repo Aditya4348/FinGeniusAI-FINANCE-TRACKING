@@ -1,90 +1,102 @@
-import { View, Text, ScrollView, Pressable, Modal, TextInput, KeyboardAvoidingView, Platform, RefreshControl } from 'react-native';
+import { View, Text, ScrollView, Pressable, Modal, TextInput, KeyboardAvoidingView, Platform, RefreshControl, Alert, ActivityIndicator } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { useState, useEffect, useCallback } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useAuth } from '@/context/AuthContext';
-import { useQueryClient } from '@tanstack/react-query';
+import { useState, useCallback, useMemo } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { aiService, AI_MAPPING_RULES_QUERY_KEY } from '@/services/ai.service';
+import { categoryService, CATEGORIES_QUERY_KEY } from '@/services/category.service';
+import { SkeletonBox } from '@/components/Skeleton';
+import { ErrorState } from '@/components/ErrorState';
+import type { AITransactionType } from '@/types/ai';
 
 export default function MappingAIScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { refetchUser } = useAuth();
   const queryClient = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
-
-  // State
-  const [mappings, setMappings] = useState<any[]>([]);
-  const [expenseCategories, setExpenseCategories] = useState<any[]>([]);
-  const [incomeCategories, setIncomeCategories] = useState<any[]>([]);
 
   // Modal State
   const [modalVisible, setModalVisible] = useState(false);
   const [formKeyword, setFormKeyword] = useState('');
   const [formCategoryId, setFormCategoryId] = useState('');
-  const [formCategoryType, setFormCategoryType] = useState<'expense'|'income'>('expense');
+  const [formCategoryType, setFormCategoryType] = useState<AITransactionType>('expense');
 
-  const loadData = useCallback(async () => {
-    try {
-      const storedMappings = await AsyncStorage.getItem('mapping_rules');
-      if (storedMappings) setMappings(JSON.parse(storedMappings));
-      
-      const storedExpense = await AsyncStorage.getItem('expense_categories');
-      if (storedExpense) setExpenseCategories(JSON.parse(storedExpense));
-      
-      const storedIncome = await AsyncStorage.getItem('income_categories');
-      if (storedIncome) setIncomeCategories(JSON.parse(storedIncome));
-    } catch (e) {
-      console.log('Failed to load data', e);
-    }
-  }, []);
+  // Data dari backend
+  const {
+    data: mappings = [],
+    isLoading,
+    isError,
+    refetch,
+  } = useQuery({
+    queryKey: AI_MAPPING_RULES_QUERY_KEY,
+    queryFn: () => aiService.getMappingRules(),
+  });
+
+  const { data: categories = [] } = useQuery({
+    queryKey: CATEGORIES_QUERY_KEY,
+    queryFn: () => categoryService.getCategories(),
+  });
+
+  const categoryMap = useMemo(
+    () => new Map(categories.map((c) => [c.id, c])),
+    [categories]
+  );
+
+  const activeCategories = useMemo(
+    () => categories.filter((c) => c.type === formCategoryType),
+    [categories, formCategoryType]
+  );
+
+  const createMutation = useMutation({
+    mutationFn: aiService.createMappingRule,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: AI_MAPPING_RULES_QUERY_KEY });
+      setModalVisible(false);
+    },
+    onError: (err: Error) => {
+      Alert.alert('Gagal', err.message || 'Gagal menyimpan aturan mapping.');
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: aiService.deleteMappingRule,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: AI_MAPPING_RULES_QUERY_KEY });
+    },
+    onError: (err: Error) => {
+      Alert.alert('Gagal', err.message || 'Gagal menghapus aturan mapping.');
+    },
+  });
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
       await Promise.all([
-        refetchUser(),
-        queryClient.invalidateQueries(),
-        loadData(),
+        queryClient.invalidateQueries({ queryKey: AI_MAPPING_RULES_QUERY_KEY }),
+        queryClient.invalidateQueries({ queryKey: CATEGORIES_QUERY_KEY }),
       ]);
     } catch (err) {
       console.warn("Gagal me-refresh mapping AI:", err);
     } finally {
       setRefreshing(false);
     }
-  }, [refetchUser, queryClient, loadData]);
+  }, [queryClient]);
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  const saveMappings = async (newMappings: any[]) => {
-    try {
-      await AsyncStorage.setItem('mapping_rules', JSON.stringify(newMappings));
-      setMappings(newMappings);
-    } catch (e) {
-      console.log('Failed to save mappings', e);
-    }
-  };
-
-  const handleDelete = (id: string) => {
-    const newMappings = mappings.filter(m => m.id !== id);
-    saveMappings(newMappings);
+  const handleDelete = (id: string, keyword: string) => {
+    Alert.alert('Hapus Aturan', `Hapus aturan "${keyword}"?`, [
+      { text: 'Batal', style: 'cancel' },
+      { text: 'Hapus', style: 'destructive', onPress: () => deleteMutation.mutate(id) },
+    ]);
   };
 
   const handleSave = () => {
-    if (!formKeyword.trim() || !formCategoryId) return;
-    
-    const newRule = {
-      id: Date.now().toString(),
+    if (!formKeyword.trim() || !formCategoryId || createMutation.isPending) return;
+    createMutation.mutate({
       keyword: formKeyword.trim(),
-      categoryId: formCategoryId,
-      type: formCategoryType
-    };
-    
-    saveMappings([...mappings, newRule]);
-    setModalVisible(false);
+      category_id: formCategoryId,
+      type: formCategoryType,
+    });
   };
 
   const openModal = () => {
@@ -94,12 +106,7 @@ export default function MappingAIScreen() {
     setModalVisible(true);
   };
 
-  const getCategoryDetails = (id: string, type: string) => {
-    const list = type === 'expense' ? expenseCategories : incomeCategories;
-    return list.find(c => c.id === id);
-  };
-
-  const activeCategories = formCategoryType === 'expense' ? expenseCategories : incomeCategories;
+  const canSave = !!formKeyword.trim() && !!formCategoryId && !createMutation.isPending;
 
   return (
     <View className="flex-1 bg-[#EEF3F9]" style={{ paddingTop: insets.top }}>
@@ -147,7 +154,20 @@ export default function MappingAIScreen() {
             Daftar Aturan ({mappings.length})
           </Text>
 
-          {mappings.length === 0 ? (
+          {isLoading ? (
+            <View className="bg-white rounded-[24px] p-3 gap-3">
+              {[1, 2, 3].map((idx) => (
+                <View key={idx} className="flex-row items-center">
+                  <SkeletonBox width="40%" height={36} borderRadius={12} style={{ marginRight: 12 }} />
+                  <SkeletonBox width="40%" height={36} borderRadius={12} />
+                </View>
+              ))}
+            </View>
+          ) : isError ? (
+            <View className="bg-white rounded-[24px] p-2">
+              <ErrorState title="Gagal memuat aturan mapping" onRetry={() => refetch()} />
+            </View>
+          ) : mappings.length === 0 ? (
             <View className="items-center justify-center py-10 bg-white rounded-[24px] border border-dashed border-[#CBD5E1]">
               <Feather name="book-open" size={40} color="#CBD5E1" />
               <Text className="text-[14px] font-['Nunito_600SemiBold'] text-[#94A3B8] mt-4 text-center">Belum ada aturan mapping.{'\n'}Buat aturan pertama Anda!</Text>
@@ -155,9 +175,12 @@ export default function MappingAIScreen() {
           ) : (
             <View className="bg-white rounded-[24px] p-2" style={{ shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.03, shadowRadius: 4, elevation: 1 }}>
               {mappings.map((item, index) => {
-                const cat = getCategoryDetails(item.categoryId, item.type);
-                if (!cat) return null;
-                
+                const cat = categoryMap.get(item.category_id);
+                const catName = item.category_name ?? cat?.name ?? 'Kategori';
+                const catIcon = item.category_icon ?? cat?.icon ?? 'tag';
+                const catColor = item.category_color ?? cat?.color ?? '#64748B';
+                const catBg = cat?.bg_color ?? '#F1F5F9';
+
                 return (
                   <View 
                     key={item.id} 
@@ -169,13 +192,21 @@ export default function MappingAIScreen() {
                         <Text className="text-[14px] font-['Nunito_700Bold'] text-[#0F172A]" numberOfLines={1}>"{item.keyword}"</Text>
                       </View>
                       <Feather name="arrow-right" size={16} color="#94A3B8" className="mx-1" />
-                      <View className="flex-row items-center px-3 py-2 rounded-xl flex-1 ml-2" style={{ backgroundColor: cat.bg }}>
-                        <Feather name={cat.icon as any} size={14} color={cat.color} />
-                        <Text className="text-[13px] font-['Nunito_700Bold'] ml-2" style={{ color: cat.color }} numberOfLines={1}>{cat.name}</Text>
+                      <View className="flex-row items-center px-3 py-2 rounded-xl flex-1 ml-2" style={{ backgroundColor: catBg }}>
+                        <Feather name={catIcon as any} size={14} color={catColor} />
+                        <Text className="text-[13px] font-['Nunito_700Bold'] ml-2" style={{ color: catColor }} numberOfLines={1}>{catName}</Text>
                       </View>
                     </View>
-                    <Pressable onPress={() => handleDelete(item.id)} className="p-2 ml-2">
-                      <Feather name="trash-2" size={18} color="#EF4444" />
+                    <Pressable
+                      onPress={() => handleDelete(item.id, item.keyword)}
+                      disabled={deleteMutation.isPending && deleteMutation.variables === item.id}
+                      className="p-2 ml-2"
+                    >
+                      {deleteMutation.isPending && deleteMutation.variables === item.id ? (
+                        <ActivityIndicator size="small" color="#EF4444" />
+                      ) : (
+                        <Feather name="trash-2" size={18} color="#EF4444" />
+                      )}
                     </Pressable>
                   </View>
                 );
@@ -249,13 +280,16 @@ export default function MappingAIScreen() {
             {/* Scroll Kategori */}
             <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mb-8" style={{ maxHeight: 60 }}>
               <View className="flex-row items-center px-1">
+                {activeCategories.length === 0 && (
+                  <Text className="text-[13px] font-['Nunito_600SemiBold'] text-[#94A3B8]">Belum ada kategori untuk tipe ini.</Text>
+                )}
                 {activeCategories.map((cat) => (
                   <Pressable
                     key={cat.id}
                     onPress={() => setFormCategoryId(cat.id)}
                     className="flex-row items-center px-4 py-2.5 rounded-xl mr-3"
                     style={{ 
-                      backgroundColor: formCategoryId === cat.id ? cat.bg : '#F8FAFC',
+                      backgroundColor: formCategoryId === cat.id ? cat.bg_color : '#F8FAFC',
                       borderWidth: 2,
                       borderColor: formCategoryId === cat.id ? cat.color : 'transparent'
                     }}
@@ -276,12 +310,16 @@ export default function MappingAIScreen() {
             <Pressable 
               onPress={handleSave}
               className="h-14 rounded-2xl items-center justify-center w-full"
-              style={{ backgroundColor: formKeyword.trim() && formCategoryId ? '#3B82F6' : '#E2EAF3' }}
-              disabled={!formKeyword.trim() || !formCategoryId}
+              style={{ backgroundColor: canSave ? '#3B82F6' : '#E2EAF3' }}
+              disabled={!canSave}
             >
-              <Text className={`text-[16px] font-['Nunito_800ExtraBold'] ${formKeyword.trim() && formCategoryId ? 'text-white' : 'text-[#94A3B8]'}`}>
-                Simpan Aturan
-              </Text>
+              {createMutation.isPending ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text className={`text-[16px] font-['Nunito_800ExtraBold'] ${canSave ? 'text-white' : 'text-[#94A3B8]'}`}>
+                  Simpan Aturan
+                </Text>
+              )}
             </Pressable>
 
           </View>

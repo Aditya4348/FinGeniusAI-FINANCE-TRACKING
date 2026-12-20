@@ -47,5 +47,18 @@ class AIMappingRule(Base):
     user: Mapped["User"] = relationship("User", back_populates="ai_mapping_rules")
     category: Mapped["Category"] = relationship("Category", back_populates="mapping_rules")
 
+    # Info display kategori untuk AIMappingRuleResponse (bukan kolom DB)
+    @property
+    def category_name(self) -> str | None:
+        return self.category.name if self.category else None
+
+    @property
+    def category_icon(self) -> str | None:
+        return self.category.icon if self.category else None
+
+    @property
+    def category_color(self) -> str | None:
+        return self.category.color if self.category else None
+
     def __repr__(self) -> str:
         return f"<AIMappingRule id={self.id} keyword={self.keyword} category_id={self.category_id}>"

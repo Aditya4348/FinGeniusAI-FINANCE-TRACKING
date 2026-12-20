@@ -20,29 +20,29 @@ Dokumen ini adalah panduan terstruktur per-sprint untuk membangun fitur kecerdas
 **Tujuan:** Menyiapkan fondasi environment backend AI dan memindahkan penyimpanan aturan kata kunci AI dari `AsyncStorage` lokal ke PostgreSQL.
 
 ### 1.1. Persiapan Environment Backend
-- [ ] Tambahkan `python-multipart` ke `Backend/requirements.txt` (diperlukan oleh FastAPI untuk upload file gambar struk).
-- [ ] Rebuild / install dependency baru pada container `app_backend` dan pastikan import `multipart` serta `google.genai` berhasil.
-- [ ] Verifikasi `GEMINI_API_KEY` di environment `app_backend` aktif dan dapat melakukan request uji coba ke Gemini API.
+- [x] Tambahkan `python-multipart` ke `Backend/requirements.txt` (diperlukan oleh FastAPI untuk upload file gambar struk).
+- [x] Rebuild / install dependency baru pada container `app_backend` dan pastikan import `multipart` serta `google.genai` berhasil.
+- [x] Verifikasi `GEMINI_API_KEY` di environment `app_backend` aktif dan dapat melakukan request uji coba ke Gemini API.
 
 ### 1.2. Backend — Service & Router Mapping Rules
-- [ ] Buat `Backend/app/service/ai_service.py` dengan kelas `AIService`:
+- [x] Buat `Backend/app/service/ai_service.py` dengan kelas `AIService`:
   - `list_mapping_rules(db, user_id, type?)` — mengambil daftar `AIMappingRule` milik user beserta detail kategori terkait.
   - `create_mapping_rule(db, user_id, payload)` — validasi kepemilikan `category_id`, cegah duplikasi keyword untuk user & tipe yang sama.
   - `update_mapping_rule(db, user_id, rule_id, payload)` — perbarui keyword atau kategori target.
   - `delete_mapping_rule(db, user_id, rule_id)` — hapus aturan milik user.
-- [ ] Perbarui `Backend/app/schemas/ai.py`:
+- [x] Perbarui `Backend/app/schemas/ai.py`:
   - Pastikan `AIMappingRuleResponse` menyertakan info display kategori (`category_name`, `category_icon`, `category_color`) agar frontend tidak perlu join manual.
-- [ ] Buat `Backend/app/api/v1/ai/__init__.py` dan `Backend/app/api/v1/ai/router.py` dengan endpoint:
+- [x] Buat `Backend/app/api/v1/ai/__init__.py` dan `Backend/app/api/v1/ai/router.py` dengan endpoint:
   - `GET /api/v1/ai/mapping-rules`
   - `POST /api/v1/ai/mapping-rules`
   - `PUT /api/v1/ai/mapping-rules/{rule_id}`
   - `DELETE /api/v1/ai/mapping-rules/{rule_id}`
-- [ ] Daftarkan `ai_router` ke `Backend/app/api/v1/__init__.py`.
+- [x] Daftarkan `ai_router` ke `Backend/app/api/v1/__init__.py`.
 
 ### 1.3. MobileApps — Integrasi `MappingAI.tsx`
-- [ ] Buat `MobileApps/src/types/ai.ts` yang selaras dengan `Backend/app/schemas/ai.py`.
-- [ ] Buat `MobileApps/src/services/ai.service.ts` (beserta React Query keys: `AI_MAPPING_RULES_QUERY_KEY`).
-- [ ] Refactor `MobileApps/src/app/ProfilePage/MappingAI.tsx`:
+- [x] Buat `MobileApps/src/types/ai.ts` yang selaras dengan `Backend/app/schemas/ai.py`.
+- [x] Buat `MobileApps/src/services/ai.service.ts` (beserta React Query keys: `AI_MAPPING_RULES_QUERY_KEY`).
+- [x] Refactor `MobileApps/src/app/ProfilePage/MappingAI.tsx`:
   - Hapus penggunaan `AsyncStorage` untuk `mapping_rules`, `expense_categories`, dan `income_categories`.
   - Gunakan `categoryService.getCategories` untuk pilihan kategori di modal tambah aturan.
   - Gunakan `useQuery` dan `useMutation` untuk CRUD `mapping-rules` ke backend.
@@ -58,17 +58,17 @@ Dokumen ini adalah panduan terstruktur per-sprint untuk membangun fitur kecerdas
 **Tujuan:** Menghidupkan tab **Chat AI** di `ai-input.tsx` agar pengguna dapat mencatat transaksi lewat kalimat santai maupun menanyakan kondisi keuangannya.
 
 ### 2.1. Backend — Skema & Prompt Engineering Chat AI
-- [ ] Tambahkan skema baru di `Backend/app/schemas/ai.py`:
-  - `AIChatRequest`: `message: str`, opsional `history` percakapan terakhir.
-  - `AIChatTransactionDraft`: `title`, `amount`, `type` (`expense`/`income`), `wallet_id`, `wallet_name`, `category_id`, `category_name`, `note`.
-  - `AIChatResponse`: `intent` (`"record_transaction" | "financial_qa" | "clarification"`), `reply: str`, `transaction_draft: AIChatTransactionDraft | None`, `confidence_score: float`.
-- [ ] Implementasikan `AIService.parse_text` dan `AIService.chat` di `Backend/app/service/ai_service.py`:
-  - Ambil konteks user dari DB: daftar `Wallet` aktif, daftar `Category`, daftar `AIMappingRule`, ringkasan `BudgetService.get_daily_status`, dan ringkasan cashflow bulan berjalan.
-  - Terapkan pencocokan kata kunci lokal dari `AIMappingRule` sebelum/bersamaan dengan pemanggilan Gemini API (`gemini-2.5-flash` dengan `response_mime_type="application/json"` dan `response_schema`).
+  - [x] Tambahkan skema baru di `Backend/app/schemas/ai.py`:
+    - `AIChatRequest`: `message: str`, opsional `history` percakapan terakhir.
+    - `AIChatTransactionDraft`: `title`, `amount`, `type` (`expense`/`income`), `wallet_id`, `wallet_name`, `category_id`, `category_name`, `note`.
+    - `AIChatResponse`: `intent` (`"record_transaction" | "financial_qa" | "clarification"`), `reply: str`, `transaction_draft: AIChatTransactionDraft | None`, `confidence_score: float`.
+  - [x] Implementasikan `AIService.parse_text` dan `AIService.chat` di `Backend/app/service/ai_service.py`:
+    - Ambil konteks user dari DB: daftar `Wallet` aktif, daftar `Category`, daftar `AIMappingRule`, ringkasan `BudgetService.get_daily_status`, dan ringkasan cashflow bulan berjalan.
+    - Terapkan pencocokan kata kunci lokal dari `AIMappingRule` sebelum/bersamaan dengan pemanggilan Gemini API (`gemini-2.5-flash` dengan `response_mime_type="application/json"` dan `response_schema`).
   - Pastikan ID `wallet_id` dan `category_id` yang dikembalikan AI divalidasi benar-benar ada di database milik user.
 
 ### 2.2. Backend — Endpoint Chat & Parse Text
-- [ ] Tambahkan endpoint di `Backend/app/api/v1/ai/router.py`:
+- [x] Tambahkan endpoint di `Backend/app/api/v1/ai/router.py`:
   - `POST /api/v1/ai/chat` — endpoint utama untuk tab Chat AI.
   - `POST /api/v1/ai/parse-text` — endpoint parsing teks tunggal (`AITextParseRequest` -> `AITextParseResponse`).
 

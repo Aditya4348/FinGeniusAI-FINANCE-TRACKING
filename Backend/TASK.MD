@@ -98,15 +98,15 @@ Fokus: Logika hitungan finansial dan komunikasi dengan Gemini AI.
   - Validasi email kembar saat register.
   - Verifikasi password saat login dan cetak JWT.
 
-- [ ] **4.2. `WalletService` (`app/service/wallet_service.py`)**:
+- [x] **4.2. `WalletService` (`app/service/wallet_service.py`)**:
   - Kalkulasi total aset user (akumulasi seluruh saldo dompet aktif).
   - Update saldo dompet saat transaksi dibuat/dihapus.
 
-- [ ] **4.3. `TransactionService` (`app/service/transaction_service.py`)**:
+- [x] **4.3. `TransactionService` (`app/service/transaction_service.py`)**:
   - Buat transaksi baru -> otomatis sesuaikan saldo di `Wallet`.
   - Ambil riwayat transaksi dengan pagination dan filter bulanan berdasarkan `payday`.
 
-- [ ] **4.4. `BudgetService` (`app/service/budget_service.py`)**:
+- [x] **4.4. `BudgetService` (`app/service/budget_service.py`)**:
   - Hitung batas pengeluaran hari ini vs transaksi harian aktual.
   - Kalkulasi sisa hari menuju gajian berikutnya (`payday`).
 
@@ -114,6 +114,7 @@ Fokus: Logika hitungan finansial dan komunikasi dengan Gemini AI.
   - Menggunakan library `google-genai` (Gemini API).
   - Parsing input teks natural (contoh: *"makan soto 20rb bayar pake bca"*).
   - OCR Scan nota/struk belanja menjadi format JSON terstruktur.
+  - Status: CRUD mapping rules sudah dibuat; parse teks & OCR (Gemini) belum.
 
 ---
 
@@ -127,18 +128,18 @@ Fokus: Menyediakan URL API yang dapat diakses oleh MobileApps.
   - `PUT /api/v1/auth/me` (Update profil pengguna)
   - `PUT /api/v1/auth/change-password` (Ganti password)
 
-- [ ] **5.2. Router Wallets**:
+- [x] **5.2. Router Wallets**:
   - `GET /api/v1/wallets`
   - `POST /api/v1/wallets`
   - `PUT /api/v1/wallets/{id}`
   - `POST /api/v1/wallets/{id}/topup`
 
-- [ ] **5.3. Router Categories**:
+- [x] **5.3. Router Categories**:
   - `GET /api/v1/categories`
   - `POST /api/v1/categories`
   - `DELETE /api/v1/categories/{id}`
 
-- [ ] **5.4. Router Transactions**:
+- [x] **5.4. Router Transactions**:
   - `GET /api/v1/transactions`
   - `POST /api/v1/transactions`
   - `GET /api/v1/transactions/summary` (Data statistik untuk grafik analitik)
@@ -147,8 +148,9 @@ Fokus: Menyediakan URL API yang dapat diakses oleh MobileApps.
   - `POST /api/v1/ai/parse-text`
   - `POST /api/v1/ai/scan-receipt`
   - `GET /api/v1/ai/mapping-rules`
+  - Status: router `app/api/v1/ai/` sudah dibuat & didaftarkan (CRUD `/ai/mapping-rules`); `parse-text` & `scan-receipt` belum.
 
-- [ ] **5.6. Main App Setup (`app/main.py`)**:
+- [x] **5.6. Main App Setup (`app/main.py`)**:
   - Daftarkan semua router v1.
   - Pasang middleware **CORS** (`CORSMiddleware`) agar request dari aplikasi Expo diizinkan.
 
@@ -157,11 +159,11 @@ Fokus: Menyediakan URL API yang dapat diakses oleh MobileApps.
 ## 📱 FASE 6: Integrasi ke MobileApps
 Fokus: Mengganti mock data di frontend dengan pemanggilan API nyata.
 
-- [ ] **6.1. API Client Setup**:
+- [x] **6.1. API Client Setup**:
   - Buat helper API (Axios / Fetch) dengan base URL backend (misal: `http://10.0.2.2:8000` untuk Android emulator atau IP LAN).
   - Interceptor untuk menyisipkan header `Authorization: Bearer <token>`.
 
-- [ ] **6.2. Integrasi Login & Register**:
+- [x] **6.2. Integrasi Login & Register**:
   - Ganti dummy login `aditya@fingeniusai.com` dengan pemanggilan ke `/api/v1/auth/login`.
   - Simpan JWT token di `AsyncStorage` / `expo-secure-store`.
 
@@ -169,3 +171,4 @@ Fokus: Mengganti mock data di frontend dengan pemanggilan API nyata.
   - Tampilkan saldo dompet nyata dari `/api/v1/wallets`.
   - Hubungkan form pencatatan (`ai-input.tsx`) ke `/api/v1/transactions`.
   - Hubungkan kamera scanner ke `/api/v1/ai/scan-receipt`.
+  - Status: saldo & form pencatatan sudah terhubung; scanner masih simulasi (`handleSimulateScan`).

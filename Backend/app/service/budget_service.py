@@ -27,7 +27,7 @@ class BudgetService:
             db.query(BudgetSetting)
             .filter(BudgetSetting.user_id == user_id)
             .first()
-        )
+        )   
         if setting:
             return setting
 

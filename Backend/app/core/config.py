@@ -23,6 +23,7 @@ class Settings(BaseSettings):
 
     # Eksternal API settings
     GEMINI_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
 
     # Pydantic config
     model_config = SettingsConfigDict(

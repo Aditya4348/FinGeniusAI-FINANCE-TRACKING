@@ -1,0 +1,273 @@
+import os
+import unittest
+import uuid
+from decimal import Decimal
+from unittest.mock import patch
+
+os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
+os.environ.setdefault("SECRET_KEY", "test-secret-key-for-unit-tests")
+
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.database import Base
+from app.models import AIMappingRule, Category, User, Wallet
+from app.schemas.ai import AIChatRequest, AITextParseRequest
+from app.service import ai_service
+from app.service.ai_service import AIService, _ChatLLMResult, _ParseTextLLMResult
+
+
+@compiles(PG_UUID, "sqlite")
+def _compile_pg_uuid_sqlite(type_, compiler, **kw):
+    return "CHAR(36)"
+
+
+class AIServiceParseAndChatTestCase(unittest.TestCase):
+    """Unit test parse_text & chat dengan Gemini di-mock (tanpa panggilan jaringan)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.engine = create_engine(
+            "sqlite:///:memory:",
+            connect_args={"check_same_thread": False},
+            poolclass=StaticPool,
+        )
+        cls.TestingSessionLocal = sessionmaker(bind=cls.engine)
+
+    def setUp(self):
+        Base.metadata.drop_all(bind=self.engine)
+        Base.metadata.create_all(bind=self.engine)
+        self.db = self.TestingSessionLocal()
+
+        self.user = User(
+            id=uuid.uuid4(),
+            email="ai@example.com",
+            hashed_password="hashed",
+            name="AI User",
+            username="ai-user",
+            payday=25,
+            is_active=True,
+        )
+        self.other_user = User(
+            id=uuid.uuid4(),
+            email="other-ai@example.com",
+            hashed_password="hashed",
+            name="Other",
+            username="other-ai",
+            payday=25,
+            is_active=True,
+        )
+        self.db.add_all([self.user, self.other_user])
+        self.db.flush()
+
+        self.gopay = Wallet(
+            id=uuid.uuid4(), user_id=self.user.id, name="GoPay",
+            type="E-Wallet", balance=Decimal("200000"), is_active=True,
+        )
+        self.bca = Wallet(
+            id=uuid.uuid4(), user_id=self.user.id, name="BCA",
+            type="Bank", balance=Decimal("1000000"), is_active=True,
+        )
+        self.other_wallet = Wallet(
+            id=uuid.uuid4(), user_id=self.other_user.id, name="Mandiri",
+            type="Bank", balance=Decimal("1000"), is_active=True,
+        )
+        self.food = Category(
+            id=uuid.uuid4(), user_id=None, name="Makanan", type="expense",
+        )
+        self.transport = Category(
+            id=uuid.uuid4(), user_id=self.user.id, name="Transportasi", type="expense",
+        )
+        self.salary = Category(
+            id=uuid.uuid4(), user_id=None, name="Gaji", type="income",
+        )
+        self.other_category = Category(
+            id=uuid.uuid4(), user_id=self.other_user.id, name="Rahasia", type="expense",
+        )
+        self.db.add_all([
+            self.gopay, self.bca, self.other_wallet,
+            self.food, self.transport, self.salary, self.other_category,
+        ])
+        self.db.flush()
+
+        self.db.add(AIMappingRule(
+            id=uuid.uuid4(), user_id=self.user.id, keyword="kopi",
+            category_id=self.food.id, type="expense",
+        ))
+        self.db.commit()
+
+    def tearDown(self):
+        self.db.close()
+
+    def _mock_llm(self, result):
+        return patch.object(AIService, "_generate_structured", return_value=result)
+
+    # ---------------- parse_text ----------------
+    def test_parse_text_mapping_rule_and_wallet_override_ai(self):
+        llm = _ParseTextLLMResult(
+            title="Beli kopi", amount=28000, type="expense",
+            category_id=str(self.transport.id), wallet_id=None, confidence_score=0.4,
+        )
+        with self._mock_llm(llm):
+            result = AIService.parse_text(
+                self.db, self.user, AITextParseRequest(text="Beli kopi 28rb pake GoPay")
+            )
+
+        self.assertEqual(result.amount, Decimal("28000"))
+        self.assertEqual(result.suggested_category_id, self.food.id)
+        self.assertEqual(result.suggested_wallet_id, self.gopay.id)
+        self.assertEqual(result.suggested_wallet_name, "GoPay")
+        self.assertGreaterEqual(result.confidence_score, 0.9)
+
+    def test_parse_text_rejects_ids_not_owned_by_user(self):
+        llm = _ParseTextLLMResult(
+            title="Belanja", amount=50000, type="expense",
+            category_id=str(self.other_category.id),
+            wallet_id=str(self.other_wallet.id), confidence_score=0.8,
+        )
+        with self._mock_llm(llm):
+            result = AIService.parse_text(
+                self.db, self.user, AITextParseRequest(text="belanja 50rb")
+            )
+
+        self.assertIsNone(result.suggested_category_id)
+        self.assertIsNone(result.suggested_wallet_id)
+
+    def test_parse_text_rejects_category_with_wrong_type(self):
+        llm = _ParseTextLLMResult(
+            title="Gajian", amount=5000000, type="income",
+            category_id=str(self.food.id), wallet_id=str(self.bca.id), confidence_score=0.8,
+        )
+        with self._mock_llm(llm):
+            result = AIService.parse_text(
+                self.db, self.user, AITextParseRequest(text="gajian 5jt")
+            )
+
+        self.assertIsNone(result.suggested_category_id)
+        self.assertEqual(result.suggested_wallet_id, self.bca.id)
+
+    def test_parse_text_without_amount_raises_422(self):
+        llm = _ParseTextLLMResult(title="Halo", amount=None, confidence_score=0.1)
+        with self._mock_llm(llm):
+            with self.assertRaises(HTTPException) as ctx:
+                AIService.parse_text(self.db, self.user, AITextParseRequest(text="halo"))
+        self.assertEqual(ctx.exception.status_code, 422)
+
+    # ---------------- chat ----------------
+    def test_chat_record_transaction_returns_validated_draft(self):
+        llm = _ChatLLMResult(
+            intent="record_transaction", reply="Siap, dicatat ya.",
+            title="Kopi", amount=28000, type="expense",
+            category_id=None, wallet_id=str(self.gopay.id), confidence_score=0.7,
+        )
+        with self._mock_llm(llm):
+            result = AIService.chat(
+                self.db, self.user, AIChatRequest(message="Beli kopi 28rb pake GoPay")
+            )
+
+        self.assertEqual(result.intent, "record_transaction")
+        self.assertIsNotNone(result.transaction_draft)
+        self.assertEqual(result.transaction_draft.amount, Decimal("28000"))
+        self.assertEqual(result.transaction_draft.suggested_category_id, self.food.id)
+        self.assertEqual(result.transaction_draft.suggested_wallet_id, self.gopay.id)
+
+    def test_chat_record_without_amount_becomes_clarification(self):
+        llm = _ChatLLMResult(intent="record_transaction", reply="", amount=None)
+        with self._mock_llm(llm):
+            result = AIService.chat(self.db, self.user, AIChatRequest(message="beli kopi"))
+
+        self.assertEqual(result.intent, "clarification")
+        self.assertIsNone(result.transaction_draft)
+        self.assertTrue(result.reply)
+
+    def test_chat_financial_qa_has_no_draft_and_sends_history(self):
+        llm = _ChatLLMResult(intent="financial_qa", reply="Pengeluaran bulan ini Rp 0.")
+        with self._mock_llm(llm) as mocked:
+            result = AIService.chat(
+                self.db,
+                self.user,
+                AIChatRequest(
+                    message="Pengeluaran bulan ini?",
+                    history=[
+                        {"role": "user", "content": "halo"},
+                        {"role": "assistant", "content": "Hai!"},
+                    ],
+                ),
+            )
+
+        self.assertEqual(result.intent, "financial_qa")
+        self.assertIsNone(result.transaction_draft)
+        system_instruction, contents, _ = mocked.call_args.args
+        self.assertEqual(len(contents), 3)
+        self.assertEqual(contents[1].role, "model")
+        self.assertIn("GoPay", system_instruction)
+        self.assertNotIn("Mandiri", system_instruction)
+
+    # ---------------- konfigurasi ----------------
+    def test_missing_api_key_raises_503(self):
+        with patch.object(ai_service.settings, "GEMINI_API_KEY", ""):
+            with self.assertRaises(HTTPException) as ctx:
+                AIService.parse_text(
+                    self.db, self.user, AITextParseRequest(text="kopi 20rb")
+                )
+        self.assertEqual(ctx.exception.status_code, 503)
+
+
+class AIEndpointTestCase(unittest.TestCase):
+    """Uji endpoint /ai/parse-text dan /ai/chat (service di-mock)."""
+
+    def setUp(self):
+        from fastapi.testclient import TestClient
+
+        from app.api.deps import get_current_user
+        from app.core.database import get_db
+        from app.main import app
+
+        self.app = app
+        self.user = User(id=uuid.uuid4(), email="ep@example.com", name="EP", username="ep")
+        app.dependency_overrides[get_current_user] = lambda: self.user
+        app.dependency_overrides[get_db] = lambda: None
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        self.app.dependency_overrides.clear()
+
+    def test_parse_text_endpoint(self):
+        from app.schemas.ai import AITextParseResponse
+
+        fake = AITextParseResponse(
+            title="Kopi", amount=Decimal("28000"), type="expense", confidence_score=0.9
+        )
+        with patch.object(AIService, "parse_text", return_value=fake) as mocked:
+            res = self.client.post("/api/v1/ai/parse-text", json={"text": "kopi 28rb"})
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["title"], "Kopi")
+        self.assertIs(mocked.call_args.args[1], self.user)
+
+    def test_parse_text_endpoint_validates_payload(self):
+        res = self.client.post("/api/v1/ai/parse-text", json={"text": "a"})
+        self.assertEqual(res.status_code, 422)
+
+    def test_chat_endpoint(self):
+        from app.schemas.ai import AIChatResponse
+
+        fake = AIChatResponse(intent="financial_qa", reply="Aman.", confidence_score=0.8)
+        with patch.object(AIService, "chat", return_value=fake):
+            res = self.client.post(
+                "/api/v1/ai/chat",
+                json={"message": "Pengeluaran bulan ini?", "history": []},
+            )
+
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["intent"], "financial_qa")
+        self.assertIsNone(body["transaction_draft"])
+
+
+if __name__ == "__main__":
+    unittest.main()
