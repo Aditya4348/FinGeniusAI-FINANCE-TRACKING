@@ -1,8 +1,12 @@
 import { apiClient } from './api';
 import {
+  AIChatRequest,
+  AIChatResponse,
   AIMappingRuleCreate,
   AIMappingRuleResponse,
   AIMappingRuleUpdate,
+  AITextParseRequest,
+  AITextParseResponse,
   AITransactionType,
 } from '@/types/ai';
 
@@ -28,5 +32,15 @@ export const aiService = {
 
   async deleteMappingRule(id: string): Promise<void> {
     await apiClient.delete(`/ai/mapping-rules/${id}`);
+  },
+
+  async chat(payload: AIChatRequest): Promise<AIChatResponse> {
+    const response = await apiClient.post<AIChatResponse>('/ai/chat', payload);
+    return response.data;
+  },
+
+  async parseText(payload: AITextParseRequest): Promise<AITextParseResponse> {
+    const response = await apiClient.post<AITextParseResponse>('/ai/parse-text', payload);
+    return response.data;
   },
 };

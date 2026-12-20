@@ -41,6 +41,8 @@ import { BUDGET_STATUS_QUERY_KEY } from '@/services/budget.service';
 import { CategoryResponse } from '@/types/category';
 import { WalletResponse } from '@/types/wallet';
 import { TransactionCreate } from '@/types/transaction';
+import { aiService } from '@/services/ai.service';
+import { AIChatHistoryItem, AIChatIntent, AIChatTransactionDraft } from '@/types/ai';
 
 type TabKey = 'chat' | 'catat' | 'scan';
 
@@ -55,7 +57,19 @@ interface ChatMessage {
   sender: 'user' | 'ai';
   text: string;
   time: string;
+  intent?: AIChatIntent;
+  draft?: AIChatTransactionDraft | null;
+  isError?: boolean;
+  retryText?: string;
 }
+
+const CHAT_HISTORY_LIMIT = 10;
+
+const formatChatTime = () =>
+  new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+
+const formatRupiah = (value: number | string) =>
+  `Rp ${Math.round(Number(value) || 0).toLocaleString('id-ID')}`;
 
 const QUICK_AI_PROMPTS = [
   'Makan siang 25rb pake Tunai',
@@ -179,48 +193,70 @@ export default function BottomSheetActionScreen() {
     }
   };
 
-  const handleSendChat = (overrideText?: string) => {
-    const text = (overrideText ?? chatInput).trim();
-    if (!text || isAiThinking) return;
-
-    const nowTime = new Date().toLocaleTimeString('id-ID', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-
-    const userMsg: ChatMessage = {
-      id: `user-${Date.now()}`,
-      sender: 'user',
-      text,
-      time: nowTime,
-    };
-
-    setChatMessages((prev) => [...prev, userMsg]);
-    if (!overrideText) setChatInput('');
-    setIsAiThinking(true);
-
+  const scrollChatToEnd = () => {
     setTimeout(() => {
       chatScrollRef.current?.scrollToEnd({ animated: true });
     }, 60);
+  };
 
-    setTimeout(() => {
-      const replyText =
-        'Pesan diterima! Fitur pemrosesan AI backend sedang disiapkan. Untuk saat ini, Anda juga dapat langsung mencatat transaksi di tab "Catat Manual" atau "Scan Nota".';
-      const aiMsg: ChatMessage = {
-        id: `ai-${Date.now()}`,
-        sender: 'ai',
-        text: replyText,
-        time: new Date().toLocaleTimeString('id-ID', {
-          hour: '2-digit',
-          minute: '2-digit',
-        }),
-      };
-      setChatMessages((prev) => [...prev, aiMsg]);
-      setIsAiThinking(false);
-      setTimeout(() => {
-        chatScrollRef.current?.scrollToEnd({ animated: true });
-      }, 60);
-    }, 650);
+  const appendAiMessage = (msg: Omit<ChatMessage, 'id' | 'sender' | 'time'>) => {
+    setChatMessages((prev) => [
+      ...prev,
+      { id: `ai-${Date.now()}`, sender: 'ai', time: formatChatTime(), ...msg },
+    ]);
+    scrollChatToEnd();
+  };
+
+  const chatMutation = useMutation({
+    mutationFn: aiService.chat,
+  });
+
+  const handleSendChat = (overrideText?: string, isRetry = false) => {
+    const text = (overrideText ?? chatInput).trim();
+    if (!text || isAiThinking) return;
+
+    // Riwayat percakapan (tanpa pesan sambutan & pesan error) untuk konteks AI
+    const history: AIChatHistoryItem[] = chatMessages
+      .filter((m) => m.id !== 'welcome' && !m.isError)
+      .slice(-CHAT_HISTORY_LIMIT)
+      .map((m) => ({ role: m.sender === 'user' ? 'user' : 'assistant', content: m.text }));
+
+    if (!isRetry) {
+      setChatMessages((prev) => [
+        ...prev,
+        { id: `user-${Date.now()}`, sender: 'user', text, time: formatChatTime() },
+      ]);
+    }
+    if (!overrideText) setChatInput('');
+    setIsAiThinking(true);
+    scrollChatToEnd();
+
+    chatMutation.mutate(
+      { message: text, history },
+      {
+        onSuccess: (res) => {
+          appendAiMessage({
+            text: res.reply,
+            intent: res.intent,
+            draft: res.intent === 'record_transaction' ? res.transaction_draft : null,
+          });
+        },
+        onError: (err: Error) => {
+          appendAiMessage({
+            text: err.message || 'Gagal terhubung ke AI. Periksa koneksi Anda.',
+            isError: true,
+            retryText: text,
+          });
+        },
+        onSettled: () => setIsAiThinking(false),
+      }
+    );
+  };
+
+  const handleRetryChat = (msg: ChatMessage) => {
+    if (!msg.retryText) return;
+    setChatMessages((prev) => prev.filter((m) => m.id !== msg.id));
+    handleSendChat(msg.retryText, true);
   };
 
   // Laser animation for camera viewfinder
@@ -283,6 +319,79 @@ export default function BottomSheetActionScreen() {
       Alert.alert('Gagal', err.message || 'Gagal menyimpan transaksi.');
     },
   });
+
+  // ---- Kartu Pratinjau Transaksi dari Chat AI ----
+  const [savingDraftId, setSavingDraftId] = useState<string | null>(null);
+  const [savedDraftIds, setSavedDraftIds] = useState<string[]>([]);
+
+  const saveDraftMutation = useMutation({
+    mutationFn: (payload: TransactionCreate) => transactionService.create(payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: WALLETS_QUERY_KEY });
+      queryClient.invalidateQueries({ queryKey: TRANSACTIONS_QUERY_KEY });
+      queryClient.invalidateQueries({ queryKey: TRANSACTIONS_SUMMARY_QUERY_KEY });
+      queryClient.invalidateQueries({ queryKey: BUDGET_STATUS_QUERY_KEY });
+    },
+  });
+
+  const resolveDraftWallet = (draft: AIChatTransactionDraft) =>
+    wallets.find((w) => w.id === draft.suggested_wallet_id) ?? null;
+
+  const resolveDraftCategory = (draft: AIChatTransactionDraft) =>
+    allCategories.find(
+      (c) => c.id === draft.suggested_category_id && c.type === draft.type
+    ) ?? null;
+
+  const handleSaveDraftNow = (msg: ChatMessage) => {
+    const draft = msg.draft;
+    if (!draft || savingDraftId) return;
+
+    const wallet = resolveDraftWallet(draft);
+    if (!wallet) {
+      Alert.alert(
+        'Pilih Dompet',
+        'AI belum mengenali dompet untuk transaksi ini. Tekan "Ubah di Catat" untuk memilih dompet.'
+      );
+      return;
+    }
+
+    setSavingDraftId(msg.id);
+    saveDraftMutation.mutate(
+      {
+        wallet_id: wallet.id,
+        category_id: resolveDraftCategory(draft)?.id ?? null,
+        amount: Number(draft.amount),
+        type: draft.type,
+        title: draft.title,
+        note: draft.note || null,
+        source: 'ai_scan',
+      },
+      {
+        onSuccess: (createdTx) => {
+          setSavedDraftIds((prev) => [...prev, msg.id]);
+          appendAiMessage({
+            text: `✅ ${createdTx.title} sebesar ${formatRupiah(createdTx.amount)} berhasil dicatat ke ${wallet.name}.`,
+          });
+        },
+        onError: (err: Error) => {
+          Alert.alert('Gagal', err.message || 'Gagal menyimpan transaksi.');
+        },
+        onSettled: () => setSavingDraftId(null),
+      }
+    );
+  };
+
+  const handleEditDraftInCatat = (draft: AIChatTransactionDraft) => {
+    setType(draft.type);
+    amountInput.onChangeText(String(Math.round(Number(draft.amount) || 0)));
+    setNote(draft.note?.trim() || draft.title);
+    const wallet = resolveDraftWallet(draft);
+    if (wallet) setSelectedWallet(wallet);
+    const category = resolveDraftCategory(draft);
+    const fallbackList = draft.type === 'expense' ? expenseCategories : incomeCategories;
+    setSelectedCategory(category ?? fallbackList[0] ?? null);
+    switchTab('catat');
+  };
 
   // Simpan Transaksi Manual
   const handleSaveTransaction = () => {
@@ -512,6 +621,88 @@ export default function BottomSheetActionScreen() {
                                   >
                                     {msg.time}
                                   </Text>
+                                  {!isUser && msg.draft && (
+                                    <View style={styles.draftCard}>
+                                      <View style={styles.draftHeaderRow}>
+                                        <Text style={styles.draftTitle} numberOfLines={1}>
+                                          {msg.draft.title}
+                                        </Text>
+                                        <View
+                                          style={[
+                                            styles.draftTypeBadge,
+                                            {
+                                              backgroundColor:
+                                                msg.draft.type === 'expense' ? '#FEF2F2' : '#ECFDF5',
+                                            },
+                                          ]}
+                                        >
+                                          <Text
+                                            style={[
+                                              styles.draftTypeText,
+                                              {
+                                                color:
+                                                  msg.draft.type === 'expense' ? '#DC2626' : '#059669',
+                                              },
+                                            ]}
+                                          >
+                                            {msg.draft.type === 'expense' ? 'Pengeluaran' : 'Pemasukan'}
+                                          </Text>
+                                        </View>
+                                      </View>
+                                      <Text style={styles.draftAmount}>
+                                        {formatRupiah(msg.draft.amount)}
+                                      </Text>
+                                      <View style={styles.draftMetaRow}>
+                                        <Feather name="credit-card" size={12} color="#64748B" />
+                                        <Text style={styles.draftMetaText} numberOfLines={1}>
+                                          {resolveDraftWallet(msg.draft)?.name ?? 'Dompet belum dipilih'}
+                                        </Text>
+                                      </View>
+                                      <View style={styles.draftMetaRow}>
+                                        <Feather name="tag" size={12} color="#64748B" />
+                                        <Text style={styles.draftMetaText} numberOfLines={1}>
+                                          {resolveDraftCategory(msg.draft)?.name ?? 'Tanpa kategori'}
+                                        </Text>
+                                      </View>
+                                      {savedDraftIds.includes(msg.id) ? (
+                                        <View style={styles.draftSavedRow}>
+                                          <Feather name="check-circle" size={14} color="#059669" />
+                                          <Text style={styles.draftSavedText}>Tersimpan</Text>
+                                        </View>
+                                      ) : (
+                                        <View style={styles.draftActionRow}>
+                                          <Pressable
+                                            onPress={() => msg.draft && handleEditDraftInCatat(msg.draft)}
+                                            disabled={savingDraftId === msg.id}
+                                            style={[styles.draftButton, styles.draftButtonSecondary]}
+                                          >
+                                            <Text style={styles.draftButtonSecondaryText}>Ubah di Catat</Text>
+                                          </Pressable>
+                                          <Pressable
+                                            onPress={() => handleSaveDraftNow(msg)}
+                                            disabled={!!savingDraftId}
+                                            style={[styles.draftButton, styles.draftButtonPrimary]}
+                                          >
+                                            {savingDraftId === msg.id ? (
+                                              <ActivityIndicator size="small" color="#FFFFFF" />
+                                            ) : (
+                                              <Text style={styles.draftButtonPrimaryText}>Simpan Sekarang</Text>
+                                            )}
+                                          </Pressable>
+                                        </View>
+                                      )}
+                                    </View>
+                                  )}
+                                  {!isUser && msg.isError && msg.retryText && (
+                                    <Pressable
+                                      onPress={() => handleRetryChat(msg)}
+                                      disabled={isAiThinking}
+                                      style={styles.chatRetryButton}
+                                    >
+                                      <Feather name="refresh-cw" size={12} color="#0284C7" />
+                                      <Text style={styles.chatRetryText}>Coba Lagi</Text>
+                                    </Pressable>
+                                  )}
                                 </View>
                               </View>
                             );
@@ -1430,6 +1621,109 @@ const styles = StyleSheet.create({
   chatBubbleUser: {
     backgroundColor: '#0284C7',
     borderBottomRightRadius: 4,
+  },
+  draftCard: {
+    marginTop: 10,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E2EAF3',
+    padding: 12,
+  },
+  draftHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  draftTitle: {
+    flex: 1,
+    fontSize: 13,
+    fontFamily: 'Nunito_700Bold',
+    color: '#0F172A',
+    marginRight: 8,
+  },
+  draftTypeBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 8,
+  },
+  draftTypeText: {
+    fontSize: 10,
+    fontFamily: 'Nunito_700Bold',
+  },
+  draftAmount: {
+    fontSize: 18,
+    fontFamily: 'Nunito_800ExtraBold',
+    color: '#0F172A',
+    marginTop: 6,
+    marginBottom: 6,
+  },
+  draftMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 2,
+  },
+  draftMetaText: {
+    fontSize: 12,
+    fontFamily: 'Nunito_600SemiBold',
+    color: '#64748B',
+    marginLeft: 6,
+    flexShrink: 1,
+  },
+  draftActionRow: {
+    flexDirection: 'row',
+    marginTop: 10,
+    gap: 8,
+  },
+  draftButton: {
+    flex: 1,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  draftButtonPrimary: {
+    backgroundColor: '#0284C7',
+  },
+  draftButtonSecondary: {
+    backgroundColor: '#F1F5F9',
+  },
+  draftButtonPrimaryText: {
+    fontSize: 12,
+    fontFamily: 'Nunito_800ExtraBold',
+    color: '#FFFFFF',
+  },
+  draftButtonSecondaryText: {
+    fontSize: 12,
+    fontFamily: 'Nunito_700Bold',
+    color: '#0F172A',
+  },
+  draftSavedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 10,
+  },
+  draftSavedText: {
+    fontSize: 12,
+    fontFamily: 'Nunito_700Bold',
+    color: '#059669',
+    marginLeft: 6,
+  },
+  chatRetryButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: '#E0F2FE',
+  },
+  chatRetryText: {
+    fontSize: 12,
+    fontFamily: 'Nunito_700Bold',
+    color: '#0284C7',
+    marginLeft: 6,
   },
   chatBubbleAi: {
     backgroundColor: '#F8FAFC',

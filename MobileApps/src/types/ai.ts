@@ -57,3 +57,39 @@ export interface AIReceiptScanResponse {
   suggested_category_name: string | null;
   confidence_score: number;
 }
+
+ export interface  AIChatRequest {
+  message: string;
+  history?: { role: 'user' | 'assistant'; message: string }[];
+}
+
+export type AIChatIntent = 'record_transaction' | 'financial_qa' | 'clarification';
+
+export interface AIChatHistoryItem {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AIChatRequest {
+  message: string;
+  history?: AIChatHistoryItem[] | null;
+}
+
+export interface AIChatTransactionDraft {
+  title: string;
+  amount: number | string;
+  type: AITransactionType;
+  suggested_category_id: string | null;
+  suggested_category_name: string | null;
+  suggested_wallet_id: string | null;
+  suggested_wallet_name: string | null;
+  note: string | null;
+}
+
+export interface AIChatResponse {
+  intent: AIChatIntent;
+  reply: string;
+  transaction_draft: AIChatTransactionDraft | null;
+  confidence_score: number;
+}
+
