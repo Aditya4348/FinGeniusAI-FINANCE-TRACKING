@@ -19,8 +19,10 @@ from app.schemas.ai import (
     AIChatTransactionDraft,
     AIMappingRuleCreate,
     AIMappingRuleUpdate,
+    AIReceiptScanResponse,
     AITextParseRequest,
     AITextParseResponse,
+    ReceiptItem,
 )
 from app.core.config import settings
 from app.core.database import SessionLocal
@@ -36,6 +38,9 @@ from app.service.transaction_service import TransactionService
 GEMINI_TIMEOUT_MS = 30_000
 CHAT_HISTORY_LIMIT = 10
 LOW_CONFIDENCE_THRESHOLD = 0.5
+RECEIPT_ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
+RECEIPT_MAX_BYTES = 5 * 1024 * 1024
+RECEIPT_MAX_ITEMS = 50
 AFFIRMATIVE_WORDS = {"ya", "iya", "y", "yes", "ok", "oke", "okay", "benar", "betul", "bener", "sip", "setuju", "lanjut", "simpan"}
 NEGATIVE_WORDS = {"bukan", "tidak", "nggak", "ngga", "gak", "enggak", "batal", "no", "salah", "jangan"}
 
@@ -49,6 +54,27 @@ class _ParseTextLLMResult(BaseModel):
     category_id: str | None = Field(None, description="ID kategori dari daftar, atau null")
     wallet_id: str | None = Field(None, description="ID dompet dari daftar, atau null")
     confidence_score: float = Field(0.5, description="Keyakinan 0-1")
+
+
+class _ReceiptLLMItem(BaseModel):
+    name: str
+    quantity: int | None = 1
+    price: float | None = None
+
+
+class _ReceiptLLMResult(BaseModel):
+    """Skema Structured Output Gemini untuk scan struk (internal)."""
+
+    is_receipt: bool = True
+    merchant_name: str | None = None
+    total_amount: float | None = Field(None, description="Grand total yang dibayar")
+    subtotal: float | None = None
+    discount: float | None = None
+    tax: float | None = None
+    transaction_date: str | None = Field(None, description="Tanggal ISO 8601")
+    items: list[_ReceiptLLMItem] = Field(default_factory=list)
+    category_id: str | None = None
+    confidence_score: float = 0.5
 
 
 class _ChatLLMResult(BaseModel):
@@ -676,6 +702,112 @@ class AIService:
             )
 
         return AIService._finalize_draft(draft, context, confidence, result.reply)
+
+    @staticmethod
+    def scan_receipt(
+        db: Session, user: User, image_bytes: bytes, mime_type: str
+    ) -> AIReceiptScanResponse:
+        """Ekstrak data struk belanja (merchant, total, tanggal, item) dari gambar via Gemini Vision."""
+        if mime_type not in RECEIPT_ALLOWED_MIME_TYPES:
+            raise HTTPException(
+                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                detail="Format gambar tidak didukung. Gunakan JPG, PNG, atau WEBP.",
+            )
+        if not image_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="File gambar kosong.",
+            )
+        if len(image_bytes) > RECEIPT_MAX_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="Ukuran gambar maksimal 5 MB.",
+            )
+
+        categories = CategoryService.list_categories(db, user.id, "expense")
+        rules = AIService.list_mapping_rules(db, user.id, "expense")
+        category_list = "\n".join(
+            f"- id={c.id} | nama={c.name}" for c in categories
+        ) or "- (belum ada kategori)"
+
+        system_instruction = (
+            "Kamu adalah mesin OCR struk belanja Indonesia. Baca gambar struk/nota/bukti bayar lalu ekstrak:\n"
+            "- merchant_name: nama toko/merchant (contoh: Indomaret, Alfamart, nama restoran).\n"
+            "- total_amount: GRAND TOTAL yang benar-benar dibayar (setelah diskon, termasuk pajak/PB1/service). "
+            "JANGAN memakai Subtotal, Tunai/Cash, atau Kembalian. Angka penuh tanpa titik/koma ribuan "
+            "(contoh 'Rp 48.500' -> 48500).\n"
+            "- subtotal, discount, tax: isi jika tertera, selain itu null.\n"
+            "- transaction_date: tanggal di struk format ISO 8601 (YYYY-MM-DD atau YYYY-MM-DDTHH:MM), null jika tidak ada.\n"
+            "- items: daftar barang (name, quantity, price = harga total baris). Lewati baris diskon/pajak/total.\n"
+            "- category_id: pilih SATU kategori pengeluaran paling cocok HANYA dari daftar, atau null.\n"
+            "- is_receipt: false jika gambar bukan struk/bukti transaksi.\n"
+            "- confidence_score 0-1 (rendah bila gambar buram/terpotong).\n\n"
+            f"KATEGORI PENGELUARAN:\n{category_list}\n"
+        )
+        contents = [
+            genai_types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+            "Ekstrak data struk ini.",
+        ]
+        result: _ReceiptLLMResult = AIService._generate_structured(
+            system_instruction, contents, _ReceiptLLMResult
+        )
+
+        if not result.is_receipt or result.total_amount is None or result.total_amount <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Struk tidak terbaca. Pastikan foto jelas, tidak buram, dan total belanja terlihat.",
+            )
+
+        # Kategori: mapping rule (cocok nama merchant/item) > saran Gemini yang tervalidasi
+        category_by_id = {str(c.id): c for c in categories}
+        search_text = " ".join(
+            [result.merchant_name or ""] + [item.name for item in result.items]
+        )
+        rule = AIService._match_mapping_rule(search_text, rules)
+        category = category_by_id.get(str(rule.category_id)) if rule else None
+        if category is None and result.category_id:
+            category = category_by_id.get(str(result.category_id))
+
+        confidence = max(0.0, min(1.0, result.confidence_score))
+        if rule is not None:
+            confidence = max(confidence, 0.9)
+
+        transaction_date = None
+        if result.transaction_date:
+            try:
+                transaction_date = datetime.fromisoformat(result.transaction_date.strip())
+            except ValueError:
+                transaction_date = None
+
+        items = [
+            ReceiptItem(
+                name=item.name.strip()[:100] or "Item",
+                quantity=max(1, int(item.quantity or 1)),
+                price=Decimal(str(item.price)),
+            )
+            for item in result.items
+            if item.name and item.price is not None and item.price >= 0
+        ][:RECEIPT_MAX_ITEMS]
+
+        raw_parts = []
+        if result.subtotal is not None:
+            raw_parts.append(f"Subtotal: {result.subtotal:g}")
+        if result.discount:
+            raw_parts.append(f"Diskon: {result.discount:g}")
+        if result.tax:
+            raw_parts.append(f"Pajak: {result.tax:g}")
+
+        return AIReceiptScanResponse(
+            merchant_name=(result.merchant_name or "").strip()[:100] or None,
+            total_amount=Decimal(str(result.total_amount)),
+            transaction_date=transaction_date,
+            items=items,
+            suggested_category_id=category.id if category else None,
+            suggested_category_name=category.name if category else None,
+            confidence_score=confidence,
+            raw_text=" | ".join(raw_parts) or None,
+        )
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(

@@ -1,6 +1,7 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
+from fastapi.concurrency import run_in_threadpool
 
 from app.api.deps import CurrentUser, DbSession
 from app.schemas.ai import (
@@ -9,10 +10,15 @@ from app.schemas.ai import (
     AIMappingRuleCreate,
     AIMappingRuleResponse,
     AIMappingRuleUpdate,
+    AIReceiptScanResponse,
     AITextParseRequest,
     AITextParseResponse,
 )
-from app.service.ai_service import AIService
+from app.service.ai_service import (
+    RECEIPT_ALLOWED_MIME_TYPES,
+    RECEIPT_MAX_BYTES,
+    AIService,
+)
 
 router = APIRouter(prefix="/ai", tags=["Kecerdasan Buatan"])
 
@@ -113,3 +119,37 @@ def chat(
 ):
     """Mendeteksi intent pesan dan mengembalikan balasan beserta draft transaksi (jika ada)."""
     return AIService.chat(db, current_user, payload)
+
+
+# Route untuk scan struk belanja (upload gambar) dengan Gemini Vision.
+@router.post(
+    "/scan-receipt",
+    response_model=AIReceiptScanResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Scan struk belanja dengan AI (OCR)",
+)
+async def scan_receipt(
+    current_user: CurrentUser,
+    db: DbSession,
+    file: UploadFile = File(..., description="Foto struk: JPG, PNG, atau WEBP (maks 5 MB)"),
+):
+    """Mengekstrak merchant, total, tanggal, item, dan saran kategori dari foto struk."""
+    if file.content_type not in RECEIPT_ALLOWED_MIME_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Format gambar tidak didukung. Gunakan JPG, PNG, atau WEBP.",
+        )
+
+    # Baca maksimal 5 MB + 1 byte agar file besar tidak dimuat penuh ke memori
+    image_bytes = await file.read(RECEIPT_MAX_BYTES + 1)
+    await file.close()
+    if len(image_bytes) > RECEIPT_MAX_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Ukuran gambar maksimal 5 MB.",
+        )
+
+    # Panggilan Gemini bersifat blocking -> jalankan di threadpool
+    return await run_in_threadpool(
+        AIService.scan_receipt, db, current_user, image_bytes, file.content_type
+    )

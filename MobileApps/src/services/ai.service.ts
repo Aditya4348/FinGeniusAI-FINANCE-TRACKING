@@ -5,6 +5,7 @@ import {
   AIMappingRuleCreate,
   AIMappingRuleResponse,
   AIMappingRuleUpdate,
+  AIReceiptScanResponse,
   AITextParseRequest,
   AITextParseResponse,
   AITransactionType,
@@ -41,6 +42,22 @@ export const aiService = {
 
   async parseText(payload: AITextParseRequest): Promise<AITextParseResponse> {
     const response = await apiClient.post<AITextParseResponse>('/ai/parse-text', payload);
+    return response.data;
+  },
+
+  async scanReceipt(
+    imageUri: string,
+    mimeType: string,
+    fileName: string
+  ): Promise<AIReceiptScanResponse> {
+    const formData = new FormData();
+    // React Native FormData menerima objek file { uri, name, type }
+    formData.append('file', { uri: imageUri, name: fileName, type: mimeType } as unknown as Blob);
+
+    const response = await apiClient.post<AIReceiptScanResponse>('/ai/scan-receipt', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 60000, // analisis Gemini Vision bisa lebih lama dari request biasa
+    });
     return response.data;
   },
 };

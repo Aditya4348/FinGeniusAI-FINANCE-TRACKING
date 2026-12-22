@@ -18,7 +18,13 @@ from app.core.database import Base
 from app.models import AIMappingRule, Category, User, Wallet
 from app.schemas.ai import AIChatRequest, AIChatTransactionDraft, AITextParseRequest
 from app.service import ai_service
-from app.service.ai_service import AIService, _ChatLLMResult, _ParseTextLLMResult
+from app.service.ai_service import (
+    AIService,
+    _ChatLLMResult,
+    _ParseTextLLMResult,
+    _ReceiptLLMItem,
+    _ReceiptLLMResult,
+)
 
 
 @compiles(PG_UUID, "sqlite")
@@ -296,6 +302,63 @@ class AIServiceParseAndChatTestCase(unittest.TestCase):
         mocked.assert_not_called()
         self.assertIsNone(result.transaction_draft)
 
+    # ---------------- scan struk ----------------
+    def test_scan_receipt_returns_total_items_and_validated_category(self):
+        llm = _ReceiptLLMResult(
+            merchant_name="Indomaret", total_amount=48500, subtotal=50000, discount=1500,
+            transaction_date="2026-12-20T10:15",
+            items=[
+                _ReceiptLLMItem(name="Kopi Sachet", quantity=2, price=20000),
+                _ReceiptLLMItem(name="Roti", quantity=1, price=30000),
+            ],
+            category_id=str(self.transport.id), confidence_score=0.6,
+        )
+        with self._mock_llm(llm) as mocked:
+            result = AIService.scan_receipt(self.db, self.user, b"img", "image/jpeg")
+
+        self.assertEqual(result.total_amount, Decimal("48500"))
+        self.assertEqual(result.merchant_name, "Indomaret")
+        self.assertEqual(len(result.items), 2)
+        self.assertEqual(result.transaction_date.year, 2026)
+        # keyword mapping "kopi" pada item mengalahkan saran Gemini
+        self.assertEqual(result.suggested_category_id, self.food.id)
+        self.assertGreaterEqual(result.confidence_score, 0.9)
+        self.assertIn("Subtotal", result.raw_text)
+        system_instruction, contents, _ = mocked.call_args.args
+        self.assertIn("GRAND TOTAL", system_instruction)
+        self.assertNotIn("Rahasia", system_instruction)
+        self.assertNotIn("Gaji", system_instruction)
+
+    def test_scan_receipt_rejects_foreign_category_and_bad_date(self):
+        llm = _ReceiptLLMResult(
+            merchant_name="Toko X", total_amount=10000,
+            transaction_date="kemarin", category_id=str(self.other_category.id),
+        )
+        with self._mock_llm(llm):
+            result = AIService.scan_receipt(self.db, self.user, b"img", "image/png")
+
+        self.assertIsNone(result.suggested_category_id)
+        self.assertIsNone(result.transaction_date)
+
+    def test_scan_receipt_unreadable_raises_422(self):
+        llm = _ReceiptLLMResult(is_receipt=False, total_amount=None)
+        with self._mock_llm(llm):
+            with self.assertRaises(HTTPException) as ctx:
+                AIService.scan_receipt(self.db, self.user, b"img", "image/jpeg")
+        self.assertEqual(ctx.exception.status_code, 422)
+
+    def test_scan_receipt_validates_file_type_and_size(self):
+        with patch.object(AIService, "_generate_structured") as mocked:
+            with self.assertRaises(HTTPException) as ctx_type:
+                AIService.scan_receipt(self.db, self.user, b"img", "application/pdf")
+            with self.assertRaises(HTTPException) as ctx_size:
+                AIService.scan_receipt(
+                    self.db, self.user, b"x" * (5 * 1024 * 1024 + 1), "image/jpeg"
+                )
+        mocked.assert_not_called()
+        self.assertEqual(ctx_type.exception.status_code, 415)
+        self.assertEqual(ctx_size.exception.status_code, 413)
+
     # ---------------- konfigurasi ----------------
     def test_missing_api_key_raises_503(self):
         with patch.object(ai_service.settings, "GEMINI_API_KEY", ""):
@@ -356,6 +419,42 @@ class AIEndpointTestCase(unittest.TestCase):
         body = res.json()
         self.assertEqual(body["intent"], "financial_qa")
         self.assertIsNone(body["transaction_draft"])
+
+    def test_scan_receipt_endpoint(self):
+        from app.schemas.ai import AIReceiptScanResponse
+
+        fake = AIReceiptScanResponse(
+            merchant_name="Indomaret", total_amount=Decimal("48500"), confidence_score=0.9
+        )
+        with patch.object(AIService, "scan_receipt", return_value=fake) as mocked:
+            res = self.client.post(
+                "/api/v1/ai/scan-receipt",
+                files={"file": ("struk.jpg", b"fake-image", "image/jpeg")},
+            )
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["merchant_name"], "Indomaret")
+        _, user, image_bytes, mime_type = mocked.call_args.args
+        self.assertIs(user, self.user)
+        self.assertEqual(image_bytes, b"fake-image")
+        self.assertEqual(mime_type, "image/jpeg")
+
+    def test_scan_receipt_endpoint_rejects_wrong_type_and_large_file(self):
+        with patch.object(AIService, "scan_receipt") as mocked:
+            res_type = self.client.post(
+                "/api/v1/ai/scan-receipt",
+                files={"file": ("doc.pdf", b"%PDF", "application/pdf")},
+            )
+            res_size = self.client.post(
+                "/api/v1/ai/scan-receipt",
+                files={"file": ("big.jpg", b"x" * (5 * 1024 * 1024 + 1), "image/jpeg")},
+            )
+            res_missing = self.client.post("/api/v1/ai/scan-receipt")
+
+        mocked.assert_not_called()
+        self.assertEqual(res_type.status_code, 415)
+        self.assertEqual(res_size.status_code, 413)
+        self.assertEqual(res_missing.status_code, 422)
 
 
 if __name__ == "__main__":

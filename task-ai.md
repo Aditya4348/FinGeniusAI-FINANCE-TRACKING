@@ -94,18 +94,18 @@ Dokumen ini adalah panduan terstruktur per-sprint untuk membangun fitur kecerdas
 **Tujuan:** Mengganti simulasi scan struk pada tab **Scan Nota** dengan kamera & galeri perangkat yang diproses oleh Gemini Vision.
 
 ### 3.1. Backend — Service & Endpoint OCR Struk
-- [ ] Implementasikan `AIService.scan_receipt(db, user_id, image_bytes, mime_type)` di `Backend/app/service/ai_service.py`:
+- [x] Implementasikan `AIService.scan_receipt(db, user_id, image_bytes, mime_type)` di `Backend/app/service/ai_service.py`:
   - Ambil daftar kategori `expense` milik user sebagai referensi klasifikasi.
   - Kirim gambar ke Gemini Multimodal (`types.Part.from_bytes(data=image_bytes, mime_type=mime_type)`) dengan instruksi ekstraksi struk Indonesia (bedakan *Subtotal*, *Diskon*, *Pajak/PB1*, dan *Grand Total*).
   - Kembalikan `AIReceiptScanResponse` (`merchant_name`, `total_amount`, `transaction_date`, `items`, `suggested_category_id`, `suggested_category_name`, `confidence_score`).
-- [ ] Tambahkan endpoint `POST /api/v1/ai/scan-receipt` di `Backend/app/api/v1/ai/router.py`:
+- [x] Tambahkan endpoint `POST /api/v1/ai/scan-receipt` di `Backend/app/api/v1/ai/router.py`:
   - Terima `file: UploadFile = File(...)`.
   - Validasi tipe file (`image/jpeg`, `image/png`, `image/webp`) dan ukuran maksimal file (misal maks 5 MB).
 
 ### 3.2. MobileApps — Integrasi Kamera & Galeri
-- [ ] Install dan konfigurasi `expo-image-picker` (dan permission kamera/galeri di `MobileApps/app.json` jika diperlukan).
-- [ ] Tambahkan method `scanReceipt(imageUri, mimeType, fileName)` menggunakan `FormData` di `MobileApps/src/services/ai.service.ts`.
-- [ ] Perbarui tab **Scan Nota** di `MobileApps/src/app/ai-input.tsx`:
+- [x] Install dan konfigurasi `expo-image-picker` (dan permission kamera/galeri di `MobileApps/app.json` jika diperlukan).
+- [x] Tambahkan method `scanReceipt(imageUri, mimeType, fileName)` menggunakan `FormData` di `MobileApps/src/services/ai.service.ts`.
+- [x] Perbarui tab **Scan Nota** di `MobileApps/src/app/ai-input.tsx`:
   - Ganti `handleSimulateScan` pada tombol **Shutter Kamera** untuk membuka kamera perangkat (`launchCameraAsync`).
   - Hubungkan tombol **Galeri** (`galleryButton`) untuk memilih foto struk/screenshot QRIS dari galeri (`launchImageLibraryAsync`).
   - Tampilkan indikator loading *scan* selama proses upload & analisis Gemini Vision.

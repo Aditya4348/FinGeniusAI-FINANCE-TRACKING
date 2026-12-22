@@ -36,7 +36,21 @@
         }
       ],
       "expo-font",
-      "expo-web-browser"
+      "expo-web-browser",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "FinGenius AI membutuhkan akses galeri untuk memilih foto struk belanja.",
+          "cameraPermission": "FinGenius AI membutuhkan akses kamera untuk memotret struk belanja.",
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Izinkan aplikasi mengakses kamera untuk memindai struk belanja."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
