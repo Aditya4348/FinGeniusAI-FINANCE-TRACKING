@@ -132,3 +132,72 @@ Dokumen ini adalah panduan terstruktur per-sprint untuk membangun fitur kecerdas
   - Buka `+` → langsung tampil **Chat AI** → kirim pesan transaksi → simpan → cek saldo dompet di Beranda & Riwayat.
   - Geser/ganti tab **Chat AI ↔ Catat ↔ Scan Nota** → pastikan animasi slide kanan/kiri mulus dan keyboard tidak menyebabkan bottom sheet hilang.
   - Tambah kata kunci di `MappingAI.tsx` → uji apakah kata kunci tersebut diprioritaskan saat parsing AI.
+
+---
+
+## 🐞 SPRINT 5: Perbaikan Bug AI
+**Tujuan:** Memastikan AI tidak mencatat transaksi yang salah (nominal, dompet, kategori, tanggal), lalu memperbaiki keandalan chat.
+
+**Urutan pengerjaan:** 5.1 → 5.2 → 5.3 → 5.4 → 5.5. Bagian 5.3 bergantung pada 5.2, karena "kemarin" membutuhkan "hari ini" yang benar. Tidak ada bagian yang memerlukan migrasi database.
+
+### 5.1. Backend — Draft Tertunda di Chat (`ai_service.py`)
+**Bug 1: transaksi baru tertukar dengan draft lama.** Saat AI menanyakan dompet untuk "Beli kopi 40rb", pesan "beli bensin 50rb pake BCA" menghasilkan *Beli kopi Rp40.000 dari BCA*. Penyebab: `_handle_pending_draft` hanya mengecek apakah nama dompet muncul di pesan.
+- [x] Jalur cepat pilih dompet hanya berlaku jika pesan berisi nama dompet saja, atau nama dompet + kata pengantar (`pakai`, `pake`, `dari`, `ke`, `lewat`, dst). Pesan lain diteruskan ke Gemini.
+- [x] Tambahkan penanda di `_ChatLLMResult` (misal `is_new_transaction`) dan instruksi prompt agar Gemini menentukan apakah pesan melengkapi draft lama atau transaksi baru.
+- [x] Di `chat`, pakai nilai draft lama (nominal, judul, tipe, kategori) hanya jika pesan melengkapi draft tersebut. Transaksi baru tanpa nominal harus ditanyakan nominalnya.
+
+**Bug 2: koreksi user diabaikan.** "ya tapi 50rb" tetap mencatat Rp40.000, dan "bukan, 50rb" membatalkan transaksi. Penyebab: `_is_affirmative` / `_is_negative` hanya mengecek kata pertama dan panjang pesan.
+- [x] Anggap "ya" / "bukan" hanya jika pesan tidak memuat angka, nominal (`ceban`, `goceng`), atau informasi lain. Selain itu teruskan ke Gemini sebagai koreksi.
+- [x] Pertahankan dompet dari draft lama saat koreksi diproses Gemini, kecuali user menyebut dompet lain.
+
+**Tes** (`Backend/tests/test_ai_chat_service.py`), dengan draft tertunda "Beli kopi 40000":
+
+| Pesan user | Hasil yang diharapkan |
+|---|---|
+| "BCA" / "pakai BCA" | Kopi Rp40.000 dari BCA, tanpa memanggil Gemini |
+| "beli bensin 50rb pake BCA" | Bensin Rp50.000 dari BCA |
+| "saldo BCA berapa?" | Dijawab sebagai pertanyaan, tidak menjadi draft kopi |
+| "beli bensin" | AI menanyakan nominal bensin |
+| "ya" | Kopi Rp40.000 dikonfirmasi |
+| "ya tapi 50rb" / "bukan, 50rb" | Kopi Rp50.000, dompet draft tetap |
+| "bukan" | Draft dibatalkan |
+
+- [x] Tulis tes untuk seluruh kasus pada tabel di atas (Gemini di-mock).
+
+### 5.2. Backend — Batas Hari & Bulan Memakai WIB
+**Bug 4: "hari ini" memakai UTC.** Pukul 00.00–07.00 WIB, aplikasi masih menganggap hari kemarin, sehingga budget harian, laporan bulanan, dan tanggal di prompt AI meleset.
+- [x] Buat satu helper bersama untuk waktu sekarang serta awal hari/bulan dalam WIB (`Asia/Jakarta`).
+- [x] Gunakan helper tersebut di `ai_service.py` (`_build_context_prompt`), `budget_service.py` (status harian dan hitungan hari gajian), dan `transaction_service.py` (periode ringkasan).
+- [x] Tes: pukul 00.30 WIB dihitung hari baru, dan transaksi tanggal 1 pukul 00.30 WIB masuk bulan baru.
+
+> **Catatan data:** isi transaksi lama tidak berubah, tetapi angka budget dan laporan bisa sedikit bergeser karena batas harinya menjadi benar.
+
+### 5.3. Backend & MobileApps — Tanggal Transaksi
+**Bug 3: tanggal transaksi hilang.** "Kemarin beli bensin" tercatat hari ini karena draft chat tidak punya tanggal. Tanggal struk sudah dikirim backend, tetapi tidak dipakai mobile.
+- [x] Backend: tambahkan `transaction_date` (opsional) di `AIChatTransactionDraft` dan `_ChatLLMResult`, serta instruksi prompt untuk "kemarin", "tadi pagi", "tanggal 5", dst.
+- [x] Backend: tandai tanggal tanpa zona waktu (chat dan struk) sebagai WIB. Tanggal yang tidak valid menjadi `null`.
+- [x] Backend: pertahankan tanggal draft tertunda saat user menjawab dompet atau konfirmasi.
+- [x] Mobile: tambahkan `transaction_date` di `src/types/ai.ts` dan tampilkan di kartu pratinjau chat.
+- [x] Mobile: di `ai-input.tsx`, bawa tanggal dari chat/scan ke tab **Catat**, tampilkan agar bisa diperiksa, dan kirim saat menyimpan.
+- [x] Mobile: reset tanggal ke hari ini untuk pencatatan manual baru agar tanggal scan lama tidak terbawa.
+- [x] Tes backend: "kemarin", tanggal struk tanpa jam, tanggal struk dengan jam, dan tanggal tidak valid.
+
+### 5.4. MobileApps — Kategori & Dompet Terpilih Otomatis (`ai-input.tsx`)
+**Bug 5: pilihan pertama langsung dipakai.** Jika AI tidak mengenali kategori atau dompet, item pertama di daftar terpilih tanpa pemberitahuan, sehingga saldo dompet yang salah bisa berkurang.
+- [x] Kosongkan kategori yang tidak dikenali pada hasil scan dan "Ubah di Catat" (hapus fallback ke item pertama).
+- [x] Kosongkan dompet setelah scan, dan pada "Ubah di Catat" jika dompet tidak dikenali.
+- [x] Sesuaikan kedua `useEffect` pemilih otomatis agar tidak mengisi ulang pilihan yang sengaja dikosongkan.
+- [x] Tampilkan penanda "Pilih kategori" / "Pilih dompet", dan cegah penyimpanan hasil AI sebelum keduanya dipilih. Pencatatan manual tetap seperti sekarang.
+
+### 5.5. Keandalan Chat
+- [x] **Bug 6, timeout tidak cocok:** beri `aiService.chat` timeout khusus sekitar 40 detik (sekarang 15 detik dari `api.ts`, sedangkan backend menunggu Gemini 30 detik).
+- [x] **Bug 7, "Coba Lagi" mengirim pesan dobel:** keluarkan pesan user yang gagal dari `history` di `handleSendChat`.
+- [x] **Bug 8, error Gemini tidak tercatat:** tambahkan logging di `_generate_structured` berisi jenis dan kode error. Jangan mencatat isi pesan, data keuangan, atau API key.
+
+### ✅ Acceptance Criteria Sprint 5
+- Seluruh kasus pada tabel 5.1 menghasilkan draft yang benar, dan semua tes backend lulus.
+- "Kemarin beli bensin 50rb pakai BCA" tersimpan dengan tanggal kemarin (WIB), dan hasil scan memakai tanggal di struk.
+- Budget harian berganti pukul 00.00 WIB.
+- Hasil AI tidak dapat disimpan dengan kategori atau dompet yang belum dipilih user atau dikenali AI.
+- Chat yang gagal dapat diulang tanpa pesan dobel, dan penyebab error Gemini terlihat di log `app_backend`.
+- `npx tsc --noEmit` tidak menambah error baru, dan alur chat serta scan sudah dicoba di perangkat Android.

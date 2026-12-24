@@ -36,7 +36,9 @@ export const aiService = {
   },
 
   async chat(payload: AIChatRequest): Promise<AIChatResponse> {
-    const response = await apiClient.post<AIChatResponse>('/ai/chat', payload);
+    const response = await apiClient.post<AIChatResponse>('/ai/chat', payload, {
+      timeout: 40000, // harus lebih lama dari batas tunggu Gemini di backend (30 detik)
+    });
     return response.data;
   },
 

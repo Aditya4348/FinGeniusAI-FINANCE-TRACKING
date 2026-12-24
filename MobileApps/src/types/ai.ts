@@ -74,6 +74,8 @@ export interface AIChatTransactionDraft {
   suggested_wallet_id: string | null;
   suggested_wallet_name: string | null;
   note: string | null;
+  /** null berarti sekarang */
+  transaction_date: string | null;
 }
 
 export interface AIChatRequest {

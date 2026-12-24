@@ -1,8 +1,9 @@
 
 from uuid import UUID
 import argparse
+import logging
 import re
-from datetime import datetime, timezone
+from datetime import timedelta
 from decimal import Decimal
 from typing import Literal
 
@@ -26,6 +27,7 @@ from app.schemas.ai import (
 )
 from app.core.config import settings
 from app.core.database import SessionLocal
+from app.core.timezone import now_wib, parse_past_wib
 from app.models.ai_mapping import AIMappingRule
 from app.models.category import Category
 from app.models.user import User
@@ -35,14 +37,30 @@ from app.service.category_service import CategoryService
 from app.service.transaction_service import TransactionService
 
 
+logger = logging.getLogger(__name__)
+
 GEMINI_TIMEOUT_MS = 30_000
 CHAT_HISTORY_LIMIT = 10
 LOW_CONFIDENCE_THRESHOLD = 0.5
 RECEIPT_ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
 RECEIPT_MAX_BYTES = 5 * 1024 * 1024
 RECEIPT_MAX_ITEMS = 50
+DAY_NAMES = ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu")
 AFFIRMATIVE_WORDS = {"ya", "iya", "y", "yes", "ok", "oke", "okay", "benar", "betul", "bener", "sip", "setuju", "lanjut", "simpan"}
 NEGATIVE_WORDS = {"bukan", "tidak", "nggak", "ngga", "gak", "enggak", "batal", "no", "salah", "jangan"}
+# Kata yang boleh mengikuti "ya"/"bukan"; kata lain (nominal, dompet, barang) berarti koreksi untuk Gemini
+AFFIRMATIVE_FILLER_WORDS = {
+    "itu", "aja", "saja", "dong", "deh", "kok", "langsung", "catat", "dicatat", "disimpan", "sudah", "udah",
+}
+NEGATIVE_FILLER_WORDS = {
+    "itu", "aja", "saja", "dong", "deh", "dulu", "ya", "jadi", "usah", "perlu", "benar", "bener", "betul",
+    "simpan", "disimpan", "catat", "dicatat",
+}
+# Kata yang boleh menyertai nama dompet agar pesan tetap dianggap jawaban pilih dompet
+WALLET_ANSWER_WORDS = {
+    "pakai", "pake", "pakek", "dari", "ke", "lewat", "via", "dengan", "di", "bayar", "bayarnya",
+    "masuk", "dompet", "rekening", "rek", "yang", "aja", "saja", "dong", "deh", "ya", "iya", "ok", "oke",
+}
 
 
 class _ParseTextLLMResult(BaseModel):
@@ -88,6 +106,13 @@ class _ChatLLMResult(BaseModel):
     category_id: str | None = None
     wallet_id: str | None = None
     note: str | None = None
+    transaction_date: str | None = Field(None, description="Tanggal ISO 8601, null jika tidak disebut")
+    is_new_transaction: bool = Field(
+        True, description="false HANYA jika pesan melengkapi/mengoreksi DRAFT TERTUNDA"
+    )
+    wallet_rejected: bool = Field(
+        False, description="true jika user menolak dompet draft atau menyebut dompet yang tidak ada di daftar"
+    )
     confidence_score: float = 0.5
 
 
@@ -307,6 +332,18 @@ class AIService:
         return max(matched, key=lambda w: len(w.name))
 
     @staticmethod
+    def _match_wallet_answer(text: str, wallets: list[Wallet]) -> Wallet | None:
+        """Ambil wallet hanya bila pesan murni jawaban pilih dompet, misal 'BCA' atau 'pakai BCA aja'."""
+        wallet = AIService._match_wallet(text, wallets)
+        if wallet is None:
+            return None
+        name_pattern = r"(?<!\w)" + re.escape(wallet.name.strip().lower()) + r"(?!\w)"
+        rest = re.sub(name_pattern, " ", text.lower())
+        if all(word in WALLET_ANSWER_WORDS for word in re.findall(r"\w+", rest)):
+            return wallet
+        return None
+
+    @staticmethod
     def _build_context_prompt(context: dict) -> str:
         """Menyusun ringkasan konteks finansial user untuk system instruction Gemini."""
         wallets = "\n".join(
@@ -329,8 +366,15 @@ class AIService:
             for item in summary.category_breakdown[:5]
         ) or "-"
 
+        now = now_wib()
+        recent_days = ", ".join(
+            f"{DAY_NAMES[day.weekday()]}={day.isoformat()}"
+            for day in (now.date() - timedelta(days=n) for n in range(1, 8))
+        )
         return (
-            f"Tanggal hari ini: {datetime.now(timezone.utc).date().isoformat()}\n\n"
+            f"Tanggal hari ini: {now.date().isoformat()} ({DAY_NAMES[now.weekday()]}), "
+            f"pukul {now:%H:%M} WIB\n"
+            f"7 hari terakhir: {recent_days}\n\n"
             f"DOMPET AKTIF:\n{wallets}\n\n"
             f"KATEGORI:\n{categories}\n\n"
             f"KAMUS MAPPING USER (wajib diprioritaskan):\n{rules}\n\n"
@@ -361,12 +405,26 @@ class AIService:
         )
 
     @staticmethod
+    def _gemini_error_reason(exc: genai_errors.APIError) -> str:
+        """Ambil kode alasan dari Google (misal API_KEY_INVALID) tanpa pesan bebasnya."""
+        details = exc.details if isinstance(exc.details, dict) else {}
+        error = details.get("error")
+        items = error.get("details") if isinstance(error, dict) else None
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict) and item.get("reason"):
+                return str(item["reason"])
+        return "-"
+
+    @staticmethod
     def _generate_structured(
         system_instruction: str,
         contents: list,
         schema: type[BaseModel],
     ) -> BaseModel:
-        """Memanggil Gemini dengan Structured JSON Output dan memvalidasi hasilnya."""
+        """Memanggil Gemini dengan Structured JSON Output dan memvalidasi hasilnya.
+
+        Log hanya berisi jenis & kode error; jangan mencatat isi pesan atau data keuangan user.
+        """
         client = AIService._get_gemini_client()
         try:
             response = client.models.generate_content(
@@ -380,6 +438,11 @@ class AIService:
                 ),
             )
         except genai_errors.APIError as exc:
+            logger.warning(
+                "Gemini gagal: kode=%s status=%s alasan=%s model=%s skema=%s",
+                exc.code, exc.status, AIService._gemini_error_reason(exc),
+                settings.GEMINI_MODEL, schema.__name__,
+            )
             if exc.code == 429:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -390,6 +453,10 @@ class AIService:
                 detail="Layanan AI sedang bermasalah. Coba lagi nanti.",
             ) from exc
         except Exception as exc:  # timeout / koneksi
+            logger.warning(
+                "Gemini tidak merespons: jenis=%s model=%s skema=%s",
+                type(exc).__name__, settings.GEMINI_MODEL, schema.__name__,
+            )
             raise HTTPException(
                 status_code=status.HTTP_504_GATEWAY_TIMEOUT,
                 detail="Layanan AI tidak merespons. Periksa koneksi lalu coba lagi.",
@@ -401,6 +468,10 @@ class AIService:
         try:
             return schema.model_validate_json(response.text or "")
         except ValidationError as exc:
+            logger.warning(
+                "Respons Gemini tidak sesuai skema: skema=%s jumlah_error=%s model=%s",
+                schema.__name__, exc.error_count(), settings.GEMINI_MODEL,
+            )
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail="Respons AI tidak valid. Coba ulangi dengan kalimat lain.",
@@ -484,12 +555,16 @@ class AIService:
     @staticmethod
     def _is_affirmative(text: str) -> bool:
         words = re.findall(r"\w+", text.lower())
-        return bool(words) and words[0] in AFFIRMATIVE_WORDS and len(words) <= 4
+        return bool(words) and words[0] in AFFIRMATIVE_WORDS and all(
+            word in AFFIRMATIVE_WORDS | AFFIRMATIVE_FILLER_WORDS for word in words[1:]
+        )
 
     @staticmethod
     def _is_negative(text: str) -> bool:
         words = re.findall(r"\w+", text.lower())
-        return bool(words) and words[0] in NEGATIVE_WORDS and len(words) <= 4
+        return bool(words) and words[0] in NEGATIVE_WORDS and all(
+            word in NEGATIVE_FILLER_WORDS for word in words[1:]
+        )
 
     @staticmethod
     def _sanitize_pending_draft(
@@ -502,12 +577,14 @@ class AIService:
         if category is not None and category.type != pending.type:
             category = None
         wallet = wallets.get(str(pending.suggested_wallet_id))
+        tx_date = pending.transaction_date
         return pending.model_copy(
             update={
                 "suggested_category_id": category.id if category else None,
                 "suggested_category_name": category.name if category else None,
                 "suggested_wallet_id": wallet.id if wallet else None,
                 "suggested_wallet_name": wallet.name if wallet else None,
+                "transaction_date": parse_past_wib(tx_date.isoformat()) if tx_date else None,
             }
         )
 
@@ -566,7 +643,7 @@ class AIService:
         message = payload.message
 
         if pending.suggested_wallet_id is None:
-            wallet = AIService._match_wallet(message, context["wallets"])
+            wallet = AIService._match_wallet_answer(message, context["wallets"])
             if wallet is not None:
                 pending = pending.model_copy(
                     update={"suggested_wallet_id": wallet.id, "suggested_wallet_name": wallet.name}
@@ -610,16 +687,30 @@ class AIService:
             "atau tidak jelas pemasukan/pengeluaran). JANGAN menebak. Ulangi apa yang kamu tangkap lalu "
             "ajukan SATU pertanyaan konfirmasi singkat, contoh: 'Maksudnya kamu beli kopi Rp40.000?'. "
             "Jika ada tebakan transaksi, tetap isi title/amount/type.\n"
+            "transaction_date: isi HANYA jika user menyebut waktu ('kemarin', 'Senin lalu', 'tanggal 5'), "
+            "dihitung dari tanggal hari ini, format YYYY-MM-DD atau YYYY-MM-DDTHH:MM bila jamnya disebut; "
+            "selain itu null. Nama hari ('Senin', 'Senin lalu') = tanggal pada daftar 7 hari terakhir. Tanggal "
+            "tanpa bulan = bulan ini jika sudah lewat, selain itu bulan lalu; jangan pernah bulan depan. Transaksi di masa depan "
+            "('besok') belum bisa dicatat: pakai intent clarification, amount null, dan jelaskan di reply.\n"
             "Pahami singkatan nominal (rb, k, jt, ceban, goceng). Jangan memberi saran investasi spesifik. "
             "confidence_score 0-1 (jujur: rendah bila ragu).\n\n"
             + AIService._build_context_prompt(context)
         )
         if payload.pending_draft is not None:
-            pending = payload.pending_draft
+            pending = AIService._sanitize_pending_draft(payload.pending_draft, context)
+            pending_date = pending.transaction_date
             system_instruction += (
                 "\nDRAFT TERTUNDA (menunggu jawaban user): "
-                f"{pending.title} {pending.amount} ({pending.type}). "
-                "Jika pesan user melengkapi draft ini, gunakan nilai draft untuk field yang tidak disebut.\n"
+                f"{pending.title} {pending.amount} ({pending.type}), "
+                f"dompet: {pending.suggested_wallet_name or 'belum dipilih'}, "
+                f"tanggal: {pending_date.date().isoformat() if pending_date else 'hari ini'}. "
+                "Jika pesan user melengkapi atau mengoreksi draft ini, isi is_new_transaction=false dan "
+                "gunakan nilai draft untuk field yang tidak disebut. Jika pesan menyebut transaksi LAIN, "
+                "isi is_new_transaction=true dan JANGAN memakai nilai draft sama sekali; bila nominalnya "
+                "tidak disebut, isi amount null lalu tanyakan nominalnya. "
+                "Koreksi yang jelas (misal 'ya tapi 50rb' atau 'bukan, 50rb') berintent record_transaction. "
+                "Isi wallet_rejected=true jika user menolak dompet draft atau menyebut dompet yang tidak ada "
+                "di daftar; isi wallet_id hanya jika dompet penggantinya ada di daftar.\n"
             )
 
         contents: list = []
@@ -643,27 +734,49 @@ class AIService:
                 intent="financial_qa", reply=result.reply, confidence_score=confidence
             )
 
-        # Lengkapi dari draft tertunda bila Gemini tidak menyebut nominal baru
+        # Nilai draft tertunda hanya dipakai bila pesan melengkapi draft tersebut, bukan transaksi baru
+        pending = None
+        if payload.pending_draft is not None and not result.is_new_transaction:
+            pending = AIService._sanitize_pending_draft(payload.pending_draft, context)
+
         amount = result.amount
         title, tx_type = result.title, result.type
-        if (amount is None or amount <= 0) and payload.pending_draft is not None:
-            amount = float(payload.pending_draft.amount)
-            title = title or payload.pending_draft.title
-            tx_type = tx_type or payload.pending_draft.type
+        if pending is not None:
+            if amount is None or amount <= 0:
+                amount = float(pending.amount)
+            title = title or pending.title
+            tx_type = tx_type or pending.type
 
         if amount is None or amount <= 0:
+            reply = result.reply
+            if not reply or (result.intent == "record_transaction" and "?" not in reply):
+                reply = f"Berapa nominal untuk {title}?" if title else "Berapa nominal transaksinya?"
             return AIChatResponse(
                 intent="clarification",
-                reply=result.reply or "Berapa nominal transaksinya?",
+                reply=reply,
                 confidence_score=confidence,
             )
+
+        # Tanggal yang disebut tetapi tidak bisa dipakai (masa depan/tidak valid) tidak boleh diam-diam jadi hari ini
+        tx_date = parse_past_wib(result.transaction_date)
+        date_text = (result.transaction_date or "").strip().lower()
+        date_unusable = tx_date is None and date_text not in ("", "null", "none")
+        if tx_date is None and not date_unusable and pending is not None:
+            tx_date = pending.transaction_date
 
         tx_type = tx_type or "expense"
         category, wallet, rule_matched = AIService._resolve_suggestions(
             payload.message, context, tx_type, result.category_id, result.wallet_id
         )
-        if category is None and payload.pending_draft is not None:
-            pending = AIService._sanitize_pending_draft(payload.pending_draft, context)
+        # Koreksi draft: dompet pilihan Gemini > dompet yang disebut > dompet draft lama
+        if pending is not None:
+            wallet_by_id = {str(w.id): w for w in context["wallets"]}
+            ai_wallet = wallet_by_id.get(str(result.wallet_id))
+            if ai_wallet is not None or result.wallet_rejected:
+                wallet = ai_wallet
+            elif wallet is None:
+                wallet = wallet_by_id.get(str(pending.suggested_wallet_id))
+        if category is None and pending is not None:
             if pending.type == tx_type and pending.suggested_category_id:
                 category = next(
                     (c for c in context["categories"] if c.id == pending.suggested_category_id),
@@ -680,8 +793,26 @@ class AIService:
             suggested_category_name=category.name if category else None,
             suggested_wallet_id=wallet.id if wallet else None,
             suggested_wallet_name=wallet.name if wallet else None,
-            note=result.note,
+            note=result.note or (pending.note if pending is not None else None),
+            transaction_date=tx_date,
         )
+
+        if date_unusable:
+            return AIChatResponse(
+                intent="clarification",
+                reply=(
+                    "Tanggalnya di masa depan atau tidak bisa kubaca. Catat "
+                    f"{draft.title} {AIService._format_rupiah(draft.amount)} dengan tanggal hari ini?"
+                ),
+                transaction_draft=draft,
+                confidence_score=confidence,
+                missing_fields=["confirmation"],
+                quick_replies=["Ya, benar", "Bukan"],
+            )
+
+        # Dompet draft ditolak tanpa pengganti → tanyakan dompet, bukan konfirmasi ya/bukan
+        if pending is not None and result.wallet_rejected and wallet is None:
+            return AIService._finalize_draft(draft, context, confidence)
 
         # AI ragu → minta konfirmasi dulu, draft disimpan sebagai pending
         if result.intent == "clarification" or confidence < LOW_CONFIDENCE_THRESHOLD:
@@ -737,7 +868,8 @@ class AIService:
             "JANGAN memakai Subtotal, Tunai/Cash, atau Kembalian. Angka penuh tanpa titik/koma ribuan "
             "(contoh 'Rp 48.500' -> 48500).\n"
             "- subtotal, discount, tax: isi jika tertera, selain itu null.\n"
-            "- transaction_date: tanggal di struk format ISO 8601 (YYYY-MM-DD atau YYYY-MM-DDTHH:MM), null jika tidak ada.\n"
+            "- transaction_date: tanggal di struk format ISO 8601 (YYYY-MM-DD atau YYYY-MM-DDTHH:MM), null jika tidak ada. "
+            f"Tanggal di struk Indonesia berurutan hari/bulan/tahun. Hari ini {now_wib().date().isoformat()}.\n"
             "- items: daftar barang (name, quantity, price = harga total baris). Lewati baris diskon/pajak/total.\n"
             "- category_id: pilih SATU kategori pengeluaran paling cocok HANYA dari daftar, atau null.\n"
             "- is_receipt: false jika gambar bukan struk/bukti transaksi.\n"
@@ -772,13 +904,6 @@ class AIService:
         if rule is not None:
             confidence = max(confidence, 0.9)
 
-        transaction_date = None
-        if result.transaction_date:
-            try:
-                transaction_date = datetime.fromisoformat(result.transaction_date.strip())
-            except ValueError:
-                transaction_date = None
-
         items = [
             ReceiptItem(
                 name=item.name.strip()[:100] or "Item",
@@ -800,7 +925,7 @@ class AIService:
         return AIReceiptScanResponse(
             merchant_name=(result.merchant_name or "").strip()[:100] or None,
             total_amount=Decimal(str(result.total_amount)),
-            transaction_date=transaction_date,
+            transaction_date=parse_past_wib(result.transaction_date),
             items=items,
             suggested_category_id=category.id if category else None,
             suggested_category_name=category.name if category else None,

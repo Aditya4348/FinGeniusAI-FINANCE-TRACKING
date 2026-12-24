@@ -1,11 +1,12 @@
 import calendar
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core.timezone import now_wib, start_of_day_utc
 from app.models.budget import BudgetSetting
 from app.models.transaction import Transaction
 from app.models.user import User
@@ -56,9 +57,8 @@ class BudgetService:
 
     @staticmethod
     def get_today_utc_bounds() -> tuple[datetime, datetime]:
-        """Mengembalikan batas awal dan akhir hari ini dalam UTC."""
-        today = datetime.now(timezone.utc).date()
-        start_of_day = datetime.combine(today, time.min, tzinfo=timezone.utc)
+        """Mengembalikan batas awal dan akhir hari ini (WIB), dinyatakan dalam UTC."""
+        start_of_day = start_of_day_utc(now_wib().date())
         end_of_day = start_of_day + timedelta(days=1)
         return start_of_day, end_of_day
 
@@ -86,7 +86,7 @@ class BudgetService:
     @staticmethod
     def calculate_days_until_next_payday(payday: int, today: date | None = None) -> int:
         """Menghitung sisa hari dari hari ini menuju tanggal gajian berikutnya."""
-        current_date = today or datetime.now(timezone.utc).date()
+        current_date = today or now_wib().date()
         safe_payday = max(1, min(payday, 31))
 
         days_in_current_month = calendar.monthrange(current_date.year, current_date.month)[1]

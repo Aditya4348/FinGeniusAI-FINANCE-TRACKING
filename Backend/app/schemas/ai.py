@@ -96,6 +96,7 @@ class AIChatTransactionDraft(BaseModel):
     suggested_wallet_id: UUID | None = None
     suggested_wallet_name: str | None = None
     note: str | None = Field(None, description="Catatan tambahan untuk transaksi yang diusulkan")
+    transaction_date: datetime | None = Field(None, description="Waktu transaksi (null berarti sekarang)")
 
 class AIChatRequest(BaseModel):
     """Permintaan untuk Mengirim Pesan ke Model Ai Chat"""

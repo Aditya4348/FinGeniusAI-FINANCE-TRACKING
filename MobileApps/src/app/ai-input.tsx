@@ -77,6 +77,10 @@ interface ChatMessage {
   quickReplies?: string[];
   isError?: boolean;
   retryText?: string;
+  /** Pada balasan error: ID pesan user yang gagal dan bisa dicoba lagi */
+  retryMessageId?: string;
+  /** Pada pesan user: belum dijawab AI, jadi tidak ikut dikirim sebagai riwayat */
+  isFailed?: boolean;
 }
 
 const CHAT_HISTORY_LIMIT = 10;
@@ -125,6 +129,10 @@ export default function BottomSheetActionScreen() {
   const [type, setType] = useState<"expense" | "income">("expense");
   const amountInput = useRupiahInput("");
   const [note, setNote] = useState("");
+  // Tanggal dari AI (chat/struk); null berarti sekarang
+  const [transactionDate, setTransactionDate] = useState<string | null>(null);
+  // Form diisi AI: kategori/dompet yang tidak dikenali dibiarkan kosong, bukan dipilih otomatis
+  const [isAiFilled, setIsAiFilled] = useState(false);
   const [selectedCategory, setSelectedCategory] =
     useState<CategoryResponse | null>(null);
   const [selectedWallet, setSelectedWallet] = useState<WalletResponse | null>(
@@ -152,23 +160,34 @@ export default function BottomSheetActionScreen() {
   );
 
   useEffect(() => {
+    if (isAiFilled && !selectedWallet) return;
     if (
       wallets.length > 0 &&
       (!selectedWallet || !wallets.some((w) => w.id === selectedWallet.id))
     ) {
-      setSelectedWallet(wallets[0]);
+      setSelectedWallet(isAiFilled ? null : wallets[0]);
     }
-  }, [wallets, selectedWallet]);
+  }, [wallets, selectedWallet, isAiFilled]);
 
   useEffect(() => {
+    if (isAiFilled && !selectedCategory) return;
     const list = type === "expense" ? expenseCategories : incomeCategories;
     if (
       list.length > 0 &&
       (!selectedCategory || !list.some((c) => c.id === selectedCategory.id))
     ) {
-      setSelectedCategory(list[0]);
+      setSelectedCategory(isAiFilled ? null : list[0]);
     }
-  }, [type, expenseCategories, incomeCategories, selectedCategory]);
+  }, [
+    type,
+    expenseCategories,
+    incomeCategories,
+    selectedCategory,
+    isAiFilled,
+  ]);
+
+  const needsCategory = isAiFilled && !selectedCategory;
+  const needsWallet = isAiFilled && !selectedWallet;
 
   // Scanner State
   const [isScanning, setIsScanning] = useState(false);
@@ -245,24 +264,30 @@ export default function BottomSheetActionScreen() {
   const [pendingDraft, setPendingDraft] =
     useState<AIChatTransactionDraft | null>(null);
 
-  const handleSendChat = (overrideText?: string, isRetry = false) => {
+  const handleSendChat = (overrideText?: string, retryMessageId?: string) => {
     const text = (overrideText ?? chatInput).trim();
     if (!text || isAiThinking) return;
 
-    // Riwayat percakapan (tanpa pesan sambutan & pesan error) untuk konteks AI
+    // Riwayat percakapan (tanpa pesan sambutan, pesan error & pesan yang gagal) untuk konteks AI
     const history: AIChatHistoryItem[] = chatMessages
-      .filter((m) => m.id !== "welcome" && !m.isError)
+      .filter((m) => m.id !== "welcome" && !m.isError && !m.isFailed)
       .slice(-CHAT_HISTORY_LIMIT)
       .map((m) => ({
         role: m.sender === "user" ? "user" : "assistant",
         content: m.text,
       }));
 
-    if (!isRetry) {
+    const userMessageId = retryMessageId ?? `user-${Date.now()}`;
+    const markUserMessage = (isFailed: boolean) =>
+      setChatMessages((prev) =>
+        prev.map((m) => (m.id === userMessageId ? { ...m, isFailed } : m)),
+      );
+
+    if (!retryMessageId) {
       setChatMessages((prev) => [
         ...prev,
         {
-          id: `user-${Date.now()}`,
+          id: userMessageId,
           sender: "user",
           text,
           time: formatChatTime(),
@@ -277,6 +302,7 @@ export default function BottomSheetActionScreen() {
       { message: text, history, pending_draft: pendingDraft },
       {
         onSuccess: (res) => {
+          markUserMessage(false);
           const missingFields = res.missing_fields ?? [];
           setPendingDraft(
             missingFields.length > 0 ? res.transaction_draft : null,
@@ -290,10 +316,12 @@ export default function BottomSheetActionScreen() {
           });
         },
         onError: (err: Error) => {
+          markUserMessage(true);
           appendAiMessage({
             text: err.message || "Gagal terhubung ke AI. Periksa koneksi Anda.",
             isError: true,
             retryText: text,
+            retryMessageId: userMessageId,
           });
         },
         onSettled: () => setIsAiThinking(false),
@@ -304,7 +332,7 @@ export default function BottomSheetActionScreen() {
   const handleRetryChat = (msg: ChatMessage) => {
     if (!msg.retryText) return;
     setChatMessages((prev) => prev.filter((m) => m.id !== msg.id));
-    handleSendChat(msg.retryText, true);
+    handleSendChat(msg.retryText, msg.retryMessageId);
   };
 
   // Laser animation for camera viewfinder
@@ -325,9 +353,12 @@ export default function BottomSheetActionScreen() {
     transform: [{ translateY: laserY.value }],
   }));
 
-  // Tanggal Hari Ini Otomatis
-  const getTodayFormatted = () => {
-    const now = new Date();
+  const isToday = (isoDate: string | null) =>
+    !isoDate || new Date(isoDate).toDateString() === new Date().toDateString();
+
+  // Tanggal transaksi (hari ini jika kosong)
+  const formatTransactionDate = (isoDate: string | null) => {
+    const date = isoDate ? new Date(isoDate) : new Date();
     const days = [
       "Minggu",
       "Senin",
@@ -351,13 +382,15 @@ export default function BottomSheetActionScreen() {
       "Nov",
       "Des",
     ];
-    return `${days[now.getDay()]}, ${now.getDate()} ${months[now.getMonth()]} ${now.getFullYear()}`;
+    return `${days[date.getDay()]}, ${date.getDate()} ${months[date.getMonth()]} ${date.getFullYear()}`;
   };
 
   // Switch type and reset category
   const handleTypeChange = (newType: "expense" | "income") => {
     setType(newType);
-    if (newType === "expense") {
+    if (isAiFilled) {
+      if (newType !== type) setSelectedCategory(null);
+    } else if (newType === "expense") {
       setSelectedCategory(expenseCategories[0] || null);
     } else {
       setSelectedCategory(incomeCategories[0] || null);
@@ -385,6 +418,8 @@ export default function BottomSheetActionScreen() {
         "Berhasil! 🎉",
         `${createdTx.title} sebesar Rp ${Math.round(Number(createdTx.amount)).toLocaleString("id-ID")} berhasil dicatat.`,
       );
+      setTransactionDate(null);
+      setIsAiFilled(false);
       router.back();
     },
     onError: (err: Error) => {
@@ -422,10 +457,18 @@ export default function BottomSheetActionScreen() {
     if (!draft || savingDraftId) return;
 
     const wallet = resolveDraftWallet(draft);
-    if (!wallet) {
+    const category = resolveDraftCategory(draft);
+    if (!wallet || !category) {
+      const missing = [!category && "kategori", !wallet && "dompet"]
+        .filter(Boolean)
+        .join(" dan ");
       Alert.alert(
-        "Pilih Dompet",
-        'AI belum mengenali dompet untuk transaksi ini. Tekan "Ubah di Catat" untuk memilih dompet.',
+        "Lengkapi Transaksi",
+        `AI belum mengenali ${missing} untuk transaksi ini. Pilih dulu di tab Catat.`,
+        [
+          { text: "Batal", style: "cancel" },
+          { text: "Pilih", onPress: () => handleEditDraftInCatat(draft) },
+        ],
       );
       return;
     }
@@ -434,11 +477,12 @@ export default function BottomSheetActionScreen() {
     saveDraftMutation.mutate(
       {
         wallet_id: wallet.id,
-        category_id: resolveDraftCategory(draft)?.id ?? null,
+        category_id: category.id,
         amount: Number(draft.amount),
         type: draft.type,
         title: draft.title,
         note: draft.note || null,
+        transaction_date: draft.transaction_date,
         source: "ai_scan",
       },
       {
@@ -460,12 +504,10 @@ export default function BottomSheetActionScreen() {
     setType(draft.type);
     amountInput.onChangeText(String(Math.round(Number(draft.amount) || 0)));
     setNote(draft.note?.trim() || draft.title);
-    const wallet = resolveDraftWallet(draft);
-    if (wallet) setSelectedWallet(wallet);
-    const category = resolveDraftCategory(draft);
-    const fallbackList =
-      draft.type === "expense" ? expenseCategories : incomeCategories;
-    setSelectedCategory(category ?? fallbackList[0] ?? null);
+    setTransactionDate(draft.transaction_date);
+    setIsAiFilled(true);
+    setSelectedWallet(resolveDraftWallet(draft));
+    setSelectedCategory(resolveDraftCategory(draft));
     switchTab("catat");
   };
 
@@ -473,6 +515,11 @@ export default function BottomSheetActionScreen() {
   const handleSaveTransaction = () => {
     if (!amountInput.rawValue || parseInt(amountInput.rawValue, 10) <= 0) {
       Alert.alert("Perhatian", "Silakan masukkan jumlah transaksi.");
+      return;
+    }
+
+    if (needsCategory) {
+      Alert.alert("Perhatian", "Silakan pilih kategori terlebih dahulu.");
       return;
     }
 
@@ -494,6 +541,7 @@ export default function BottomSheetActionScreen() {
       type,
       title,
       note: note.trim() || null,
+      transaction_date: transactionDate,
       source: "manual",
     });
   };
@@ -549,6 +597,7 @@ export default function BottomSheetActionScreen() {
       const total = Math.round(Number(res.total_amount) || 0);
       setType("expense");
       amountInput.onChangeText(String(total));
+      setTransactionDate(res.transaction_date);
 
       const itemSummary = res.items
         .slice(0, 3)
@@ -564,17 +613,21 @@ export default function BottomSheetActionScreen() {
       const suggested = expenseCategories.find(
         (c) => c.id === res.suggested_category_id,
       );
-      setSelectedCategory(suggested ?? expenseCategories[0] ?? null);
+      setIsAiFilled(true);
+      setSelectedCategory(suggested ?? null);
+      // Struk tidak memuat dompet: hanya pilih otomatis bila user punya satu dompet
+      setSelectedWallet(wallets.length === 1 ? wallets[0] : null);
       switchTab("catat");
 
       Alert.alert(
         "Nota Terdeteksi! 🧾✨",
         `• Tempat: ${merchant}\n• Total: ${formatRupiah(total)}` +
+          `\n• Tanggal: ${formatTransactionDate(res.transaction_date)}` +
           (res.items.length > 0 ? `\n• ${res.items.length} item terbaca` : "") +
           (res.confidence_score < 0.6
             ? "\n\nHasil kurang yakin, mohon periksa kembali."
             : "") +
-          "\n\nPilih dompet lalu tekan Simpan Transaksi.",
+          `\n\nPeriksa ${suggested ? "" : "kategori, "}dompet, dan tanggal, lalu tekan Simpan Transaksi.`,
       );
     },
     onError: (err: Error) => {
@@ -906,6 +959,23 @@ export default function BottomSheetActionScreen() {
                                             ?.name ?? "Tanpa kategori"}
                                         </Text>
                                       </View>
+                                      <View style={styles.draftMetaRow}>
+                                        <Feather
+                                          name="calendar"
+                                          size={12}
+                                          color="#64748B"
+                                        />
+                                        <Text
+                                          style={styles.draftMetaText}
+                                          numberOfLines={1}
+                                        >
+                                          {isToday(msg.draft.transaction_date)
+                                            ? "Hari ini"
+                                            : formatTransactionDate(
+                                                msg.draft.transaction_date,
+                                              )}
+                                        </Text>
+                                      </View>
                                       {savedDraftIds.includes(msg.id) ? (
                                         <View style={styles.draftSavedRow}>
                                           <Feather
@@ -1192,7 +1262,14 @@ export default function BottomSheetActionScreen() {
                       </View>
 
                       {/* C. Pilih Kategori */}
-                      <Text style={styles.fieldLabel}>Kategori</Text>
+                      <Text style={styles.fieldLabel}>
+                        Kategori
+                        {needsCategory && (
+                          <Text style={styles.requiredHint}>
+                            {"  "}• Pilih kategori
+                          </Text>
+                        )}
+                      </Text>
                       {activeCategories.length === 0 ? (
                         <View
                           style={{
@@ -1304,6 +1381,11 @@ export default function BottomSheetActionScreen() {
                       {/* D. Sumber Dana (Dompet) */}
                       <Text style={styles.fieldLabel}>
                         Sumber Dana (Dompet)
+                        {needsWallet && (
+                          <Text style={styles.requiredHint}>
+                            {"  "}• Pilih dompet
+                          </Text>
+                        )}
                       </Text>
                       {wallets.length === 0 ? (
                         <View
@@ -1410,15 +1492,27 @@ export default function BottomSheetActionScreen() {
                         />
                       </View>
 
-                      {/* F. Tanggal Otomatis Hari Ini */}
+                      {/* F. Tanggal (hari ini, atau dari chat/struk) */}
                       <View style={styles.dateBadgeBox}>
                         <Feather name="calendar" size={15} color="#0284C7" />
                         <Text style={styles.dateBadgeText}>
-                          Tanggal: {getTodayFormatted()}
+                          Tanggal: {formatTransactionDate(transactionDate)}
                         </Text>
-                        <View style={styles.autoTag}>
-                          <Text style={styles.autoTagText}>Hari ini</Text>
-                        </View>
+                        {isToday(transactionDate) ? (
+                          <View style={styles.autoTag}>
+                            <Text style={styles.autoTagText}>Hari ini</Text>
+                          </View>
+                        ) : (
+                          <Pressable
+                            onPress={() => setTransactionDate(null)}
+                            hitSlop={8}
+                            style={styles.autoTag}
+                          >
+                            <Text style={styles.autoTagText}>
+                              Ganti ke hari ini
+                            </Text>
+                          </Pressable>
+                        )}
                       </View>
 
                       {/* G. Tombol Simpan Transaksi */}
@@ -1430,6 +1524,7 @@ export default function BottomSheetActionScreen() {
                             backgroundColor:
                               amountInput.rawValue &&
                               selectedWallet &&
+                              !needsCategory &&
                               !createTxMutation.isPending
                                 ? "#0284C7"
                                 : "#94A3B8",
@@ -1438,6 +1533,7 @@ export default function BottomSheetActionScreen() {
                         disabled={
                           !amountInput.rawValue ||
                           !selectedWallet ||
+                          needsCategory ||
                           createTxMutation.isPending
                         }
                       >
@@ -1752,6 +1848,9 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontFamily: "Nunito_600SemiBold",
     color: "#0F172A",
+  },
+  requiredHint: {
+    color: "#DC2626",
   },
   dateBadgeBox: {
     flexDirection: "row",

@@ -3,6 +3,8 @@ import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import patch
 
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-unit-tests")
@@ -20,6 +22,7 @@ from app.main import app
 from app.models.category import Category
 from app.models.user import User
 from app.models.wallet import Wallet
+from app.service.ai_service import AIService
 
 
 @compiles(PG_UUID, "sqlite")
@@ -528,6 +531,106 @@ class Sprint2TransactionsAndBudgetTestCase(unittest.TestCase):
         )
         self.assertEqual(upd_ok.status_code, 200)
         self.assertEqual(self._wallet_balance(self.wallet_a1.id), Decimal("910000.00"))
+
+    # =========================================================================
+    # BATAS HARI & BULAN WIB
+    # =========================================================================
+
+    def _freeze_time(self, frozen: datetime) -> None:
+        """Bekukan waktu sekarang di service & helper waktu selama satu tes."""
+
+        class FrozenDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return frozen.astimezone(tz)
+
+        for module in (
+            "app.core.timezone",
+            "app.service.budget_service",
+            "app.service.transaction_service",
+        ):
+            patcher = patch(f"{module}.datetime", FrozenDatetime)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _post_expense(self, amount: str, tx_date: str):
+        return self.client.post(
+            "/api/v1/transactions",
+            json={
+                "wallet_id": str(self.wallet_a1.id),
+                "category_id": str(self.cat_exp.id),
+                "amount": amount,
+                "type": "expense",
+                "title": "Belanja",
+                "transaction_date": tx_date,
+            },
+        )
+
+    def test_day_and_month_change_at_midnight_wib(self):
+        # 30 Nov 17.30 UTC = 1 Des 00.30 WIB
+        self._freeze_time(datetime(2026, 11, 30, 17, 30, tzinfo=timezone.utc))
+        self._post_expense("50000.00", "2026-11-30T16:50:00Z")
+        self._post_expense("100000.00", "2026-11-30T17:10:00Z")
+
+        budget = self.client.get("/api/v1/budget/status").json()
+        self.assertEqual(Decimal(str(budget["spent_today"])), Decimal("100000.00"))
+        self.assertEqual(budget["days_until_next_payday"], 24)
+
+        for period, expected in (("this_month", "100000.00"), ("last_month", "50000.00")):
+            with self.subTest(period=period):
+                body = self.client.get(f"/api/v1/transactions/summary?period={period}").json()
+                self.assertEqual(Decimal(str(body["total_expense"])), Decimal(expected))
+
+    def test_summary_periods_start_at_midnight_wib(self):
+        # 31 Des 17.30 UTC = 1 Jan 2027 00.30 WIB
+        self._freeze_time(datetime(2026, 12, 31, 17, 30, tzinfo=timezone.utc))
+        expected_starts = {
+            "this_month": datetime(2026, 12, 31, 17, tzinfo=timezone.utc),
+            "last_month": datetime(2026, 11, 30, 17, tzinfo=timezone.utc),
+            "3_months": datetime(2026, 10, 2, 17, tzinfo=timezone.utc),
+            "this_year": datetime(2026, 12, 31, 17, tzinfo=timezone.utc),
+            "payday_cycle": datetime(2026, 12, 24, 17, tzinfo=timezone.utc),
+        }
+        for period, expected in expected_starts.items():
+            with self.subTest(period=period):
+                body = self.client.get(f"/api/v1/transactions/summary?period={period}").json()
+                self.assertEqual(
+                    datetime.fromisoformat(body["period_start"].replace("Z", "+00:00")), expected
+                )
+
+    def test_strict_mode_resets_at_midnight_wib(self):
+        self._freeze_time(datetime(2026, 11, 30, 17, 30, tzinfo=timezone.utc))
+        self._post_expense("80000.00", "2026-11-30T16:50:00Z")
+        self.client.put(
+            "/api/v1/budget",
+            json={
+                "daily_limit_amount": "100000.00",
+                "is_limit_enabled": True,
+                "strict_mode": True,
+            },
+        )
+
+        today = self._post_expense("50000.00", "2026-11-30T17:10:00Z")
+        self.assertEqual(today.status_code, 201, today.text)
+        over = self._post_expense("60000.00", "2026-11-30T17:20:00Z")
+        self.assertEqual(over.status_code, 400)
+
+    def test_ai_prompt_uses_wib_date(self):
+        self._freeze_time(datetime(2026, 11, 30, 17, 30, tzinfo=timezone.utc))
+        prompt = AIService._build_context_prompt(
+            {
+                "wallets": [], "categories": [], "rules": [],
+                "budget": SimpleNamespace(
+                    is_limit_enabled=False, daily_limit=0, spent_today=0, remaining_today=0,
+                    percentage_used=0.0, status="safe", days_until_next_payday=1,
+                ),
+                "summary": SimpleNamespace(
+                    total_income=0, total_expense=0, net_cash_flow=0,
+                    transaction_count=0, category_breakdown=[],
+                ),
+            }
+        )
+        self.assertIn("Tanggal hari ini: 2026-12-01", prompt)
 
 
 if __name__ == "__main__":

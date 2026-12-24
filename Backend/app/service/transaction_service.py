@@ -1,6 +1,6 @@
 import calendar
 from collections import defaultdict
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
@@ -8,6 +8,7 @@ from uuid import UUID
 from fastapi import HTTPException, status
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.timezone import now_wib, start_of_day_utc
 from app.models.budget import BudgetSetting
 from app.models.category import Category
 from app.models.transaction import Transaction
@@ -360,36 +361,35 @@ class TransactionService:
         start_date: datetime | None,
         end_date: datetime | None,
     ) -> tuple[datetime | None, datetime | None]:
-        """Menentukan rentang tanggal mulai dan akhir untuk ringkasan analitik."""
+        """Menentukan rentang tanggal (batas hari/bulan WIB, dalam UTC) untuk ringkasan analitik."""
         if start_date is not None or end_date is not None:
             return start_date, end_date
 
-        now = datetime.now(timezone.utc)
+        now = now_wib()
+        end_now = now.astimezone(timezone.utc)
         active_period = period or "this_month"
 
         if active_period == "this_month":
-            start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
-            return start, now
+            start = start_of_day_utc(date(now.year, now.month, 1))
+            return start, end_now
 
         if active_period == "last_month":
-            first_of_this_month = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+            first_of_this_month = start_of_day_utc(date(now.year, now.month, 1))
             if now.month == 1:
                 prev_year, prev_month = now.year - 1, 12
             else:
                 prev_year, prev_month = now.year, now.month - 1
-            start = datetime(prev_year, prev_month, 1, tzinfo=timezone.utc)
+            start = start_of_day_utc(date(prev_year, prev_month, 1))
             end = first_of_this_month - timedelta(microseconds=1)
             return start, end
 
         if active_period == "3_months":
-            start = datetime.combine(
-                (now - timedelta(days=90)).date(), time.min, tzinfo=timezone.utc
-            )
-            return start, now
+            start = start_of_day_utc((now - timedelta(days=90)).date())
+            return start, end_now
 
         if active_period == "this_year":
-            start = datetime(now.year, 1, 1, tzinfo=timezone.utc)
-            return start, now
+            start = start_of_day_utc(date(now.year, 1, 1))
+            return start, end_now
 
         # payday_cycle: dari tanggal gajian terakhir sampai sekarang
         safe_payday = max(1, min(user.payday, 31))
@@ -397,7 +397,7 @@ class TransactionService:
         current_month_payday = min(safe_payday, days_in_current)
 
         if now.day >= current_month_payday:
-            start = datetime(now.year, now.month, current_month_payday, tzinfo=timezone.utc)
+            start = start_of_day_utc(date(now.year, now.month, current_month_payday))
         else:
             if now.month == 1:
                 prev_year, prev_month = now.year - 1, 12
@@ -405,9 +405,9 @@ class TransactionService:
                 prev_year, prev_month = now.year, now.month - 1
             days_in_prev = calendar.monthrange(prev_year, prev_month)[1]
             prev_payday = min(safe_payday, days_in_prev)
-            start = datetime(prev_year, prev_month, prev_payday, tzinfo=timezone.utc)
+            start = start_of_day_utc(date(prev_year, prev_month, prev_payday))
 
-        return start, now
+        return start, end_now
 
     @staticmethod
     def get_summary(

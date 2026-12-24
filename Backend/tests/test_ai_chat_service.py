@@ -1,13 +1,16 @@
 import os
 import unittest
 import uuid
+from datetime import datetime, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-unit-tests")
 
 from fastapi import HTTPException
+from google.genai import errors as genai_errors
 from sqlalchemy import create_engine
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.compiler import compiles
@@ -15,6 +18,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base
+from app.core.timezone import WIB
 from app.models import AIMappingRule, Category, User, Wallet
 from app.schemas.ai import AIChatRequest, AIChatTransactionDraft, AITextParseRequest
 from app.service import ai_service
@@ -302,6 +306,277 @@ class AIServiceParseAndChatTestCase(unittest.TestCase):
         mocked.assert_not_called()
         self.assertIsNone(result.transaction_draft)
 
+    def _coffee_pending(self):
+        return AIChatTransactionDraft(
+            title="Beli kopi", amount=Decimal("40000"), type="expense",
+            suggested_category_id=self.food.id,
+        )
+
+    def test_pending_draft_wallet_answer_with_filler_words(self):
+        for message in ("BCA", "pakai BCA", "Pake bca aja ya", "dari rekening BCA"):
+            with self.subTest(message=message):
+                with patch.object(AIService, "_generate_structured") as mocked:
+                    result = AIService.chat(
+                        self.db, self.user,
+                        AIChatRequest(message=message, pending_draft=self._coffee_pending()),
+                    )
+                mocked.assert_not_called()
+                self.assertEqual(result.transaction_draft.title, "Beli kopi")
+                self.assertEqual(result.transaction_draft.suggested_wallet_id, self.bca.id)
+
+    def test_new_transaction_is_not_swapped_with_pending_draft(self):
+        llm = _ChatLLMResult(
+            intent="record_transaction", reply="Siap", title="Beli bensin",
+            amount=50000, type="expense", confidence_score=0.9, is_new_transaction=True,
+        )
+        with self._mock_llm(llm) as mocked:
+            result = AIService.chat(
+                self.db, self.user,
+                AIChatRequest(
+                    message="beli bensin 50rb pake BCA", pending_draft=self._coffee_pending()
+                ),
+            )
+
+        mocked.assert_called_once()
+        self.assertEqual(result.transaction_draft.title, "Beli bensin")
+        self.assertEqual(result.transaction_draft.amount, Decimal("50000"))
+        self.assertEqual(result.transaction_draft.suggested_wallet_id, self.bca.id)
+        self.assertIsNone(result.transaction_draft.suggested_category_id)
+
+    def test_question_mentioning_wallet_is_not_a_wallet_answer(self):
+        llm = _ChatLLMResult(intent="financial_qa", reply="Saldo BCA Rp1.000.000.")
+        with self._mock_llm(llm) as mocked:
+            result = AIService.chat(
+                self.db, self.user,
+                AIChatRequest(message="saldo BCA berapa?", pending_draft=self._coffee_pending()),
+            )
+
+        mocked.assert_called_once()
+        self.assertEqual(result.intent, "financial_qa")
+        self.assertIsNone(result.transaction_draft)
+
+    def test_new_transaction_without_amount_asks_amount(self):
+        llm = _ChatLLMResult(
+            intent="record_transaction", reply="Siap, dicatat.", title="Beli bensin",
+            amount=None, type="expense", confidence_score=0.9, is_new_transaction=True,
+        )
+        with self._mock_llm(llm):
+            result = AIService.chat(
+                self.db, self.user,
+                AIChatRequest(message="beli bensin", pending_draft=self._coffee_pending()),
+            )
+
+        self.assertEqual(result.intent, "clarification")
+        self.assertIsNone(result.transaction_draft)
+        self.assertIn("nominal", result.reply.lower())
+
+    def test_message_completing_pending_draft_keeps_its_values(self):
+        llm = _ChatLLMResult(
+            intent="record_transaction", reply="Siap", confidence_score=0.9,
+            wallet_id=str(self.bca.id), is_new_transaction=False,
+        )
+        with self._mock_llm(llm):
+            result = AIService.chat(
+                self.db, self.user,
+                AIChatRequest(
+                    message="yang rekening biru itu", pending_draft=self._coffee_pending()
+                ),
+            )
+
+        draft = result.transaction_draft
+        self.assertEqual(draft.title, "Beli kopi")
+        self.assertEqual(draft.amount, Decimal("40000"))
+        self.assertEqual(draft.suggested_category_id, self.food.id)
+        self.assertEqual(draft.suggested_wallet_id, self.bca.id)
+
+    def _coffee_pending_gopay(self):
+        return self._coffee_pending().model_copy(
+            update={"suggested_wallet_id": self.gopay.id, "suggested_wallet_name": "GoPay"}
+        )
+
+    def test_plain_yes_and_no_do_not_call_gemini(self):
+        cases = [
+            ("ya", True), ("Ya, benar", True), ("oke simpan aja", True),
+            ("bukan", False), ("gak jadi", False), ("jangan disimpan dulu ya", False),
+        ]
+        for message, confirmed in cases:
+            with self.subTest(message=message):
+                with patch.object(AIService, "_generate_structured") as mocked:
+                    result = AIService.chat(
+                        self.db, self.user,
+                        AIChatRequest(message=message, pending_draft=self._coffee_pending_gopay()),
+                    )
+                mocked.assert_not_called()
+                self.assertEqual(result.transaction_draft is not None, confirmed)
+
+    def test_amount_correction_updates_draft_and_keeps_wallet(self):
+        llm = _ChatLLMResult(
+            intent="record_transaction", reply="Oke, jadi Rp50.000 ya.", amount=50000,
+            confidence_score=0.9, is_new_transaction=False,
+        )
+        for message in ("ya tapi 50rb", "bukan, 50rb", "ya goceng", "salah, harusnya 50rb"):
+            with self.subTest(message=message):
+                with self._mock_llm(llm) as mocked:
+                    result = AIService.chat(
+                        self.db, self.user,
+                        AIChatRequest(message=message, pending_draft=self._coffee_pending_gopay()),
+                    )
+                mocked.assert_called_once()
+                draft = result.transaction_draft
+                self.assertEqual(draft.title, "Beli kopi")
+                self.assertEqual(draft.amount, Decimal("50000"))
+                self.assertEqual(draft.suggested_category_id, self.food.id)
+                self.assertEqual(draft.suggested_wallet_id, self.gopay.id)
+
+    def test_yes_followed_by_new_transaction_goes_to_gemini(self):
+        llm = _ChatLLMResult(
+            intent="record_transaction", reply="Siap", title="Beli bensin", amount=50000,
+            type="expense", confidence_score=0.9, is_new_transaction=True,
+        )
+        with self._mock_llm(llm):
+            result = AIService.chat(
+                self.db, self.user,
+                AIChatRequest(
+                    message="oke beli bensin 50rb", pending_draft=self._coffee_pending_gopay()
+                ),
+            )
+
+        self.assertEqual(result.transaction_draft.title, "Beli bensin")
+        self.assertEqual(result.missing_fields, ["wallet"])
+
+    def test_wallet_correction_replaces_draft_wallet(self):
+        llm = _ChatLLMResult(
+            intent="record_transaction", reply="Oke", wallet_id=str(self.bca.id),
+            confidence_score=0.9, is_new_transaction=False, wallet_rejected=True,
+        )
+        with self._mock_llm(llm):
+            result = AIService.chat(
+                self.db, self.user,
+                AIChatRequest(
+                    message="bukan GoPay tapi BCA", pending_draft=self._coffee_pending_gopay()
+                ),
+            )
+
+        self.assertEqual(result.transaction_draft.suggested_wallet_id, self.bca.id)
+        self.assertEqual(result.transaction_draft.amount, Decimal("40000"))
+
+    def test_rejected_or_unknown_wallet_is_asked_again(self):
+        cases = [("bukan GoPay", "clarification"), ("bukan, pakai OVO", "record_transaction")]
+        for message, intent in cases:
+            llm = _ChatLLMResult(
+                intent=intent, reply="Pakai dompet apa?", wallet_id=None,
+                confidence_score=0.9, is_new_transaction=False, wallet_rejected=True,
+            )
+            with self.subTest(message=message):
+                with self._mock_llm(llm):
+                    result = AIService.chat(
+                        self.db, self.user,
+                        AIChatRequest(message=message, pending_draft=self._coffee_pending_gopay()),
+                    )
+                self.assertEqual(result.missing_fields, ["wallet"])
+                self.assertIsNone(result.transaction_draft.suggested_wallet_id)
+
+    # ---------------- tanggal transaksi ----------------
+    def _freeze_now(self):
+        """Sekarang = Kamis, 24 Des 2026 pukul 00.30 WIB (masih 23 Des di UTC)."""
+        frozen = datetime(2026, 12, 23, 17, 30, tzinfo=timezone.utc)
+
+        class FrozenDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return frozen.astimezone(tz)
+
+        patcher = patch("app.core.timezone.datetime", FrozenDatetime)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return frozen
+
+    def test_chat_transaction_date(self):
+        now = self._freeze_now()
+        cases = [
+            ("2026-12-23", datetime(2026, 12, 23, tzinfo=WIB)),
+            ("2026-12-23T08:15", datetime(2026, 12, 23, 8, 15, tzinfo=WIB)),
+            ("2026-12-22T20:00:00Z", datetime(2026, 12, 23, 3, tzinfo=WIB)),
+            ("2026-12-24", now),
+            ("2026-12-24T20:00", now),
+            ("2026-12-25", None),
+            ("0026-12-20", None),
+            ("kemarin", None),
+            ("", None),
+            (None, None),
+        ]
+        for value, expected in cases:
+            with self.subTest(value=value):
+                llm = _ChatLLMResult(
+                    intent="record_transaction", reply="Oke", title="Beli bensin", amount=50000,
+                    type="expense", wallet_id=str(self.bca.id), confidence_score=0.9,
+                    transaction_date=value,
+                )
+                with self._mock_llm(llm):
+                    result = AIService.chat(
+                        self.db, self.user, AIChatRequest(message="kemarin beli bensin 50rb")
+                    )
+                actual = result.transaction_draft.transaction_date
+                self.assertEqual(actual, expected)
+                # Tanggal disebut tetapi tidak bisa dipakai -> tanya, jangan diam-diam hari ini
+                unusable = bool(value) and expected is None
+                self.assertEqual(result.missing_fields, ["confirmation"] if unusable else [])
+                if actual is not None:
+                    self.assertIsNotNone(actual.tzinfo)
+
+    def test_chat_prompt_has_day_name_for_relative_dates(self):
+        self._freeze_now()
+        llm = _ChatLLMResult(intent="financial_qa", reply="ok")
+        with self._mock_llm(llm) as mocked:
+            AIService.chat(self.db, self.user, AIChatRequest(message="halo"))
+        self.assertIn("2026-12-24 (Kamis), pukul 00:30 WIB", mocked.call_args.args[0])
+        self.assertIn("Senin=2026-12-21", mocked.call_args.args[0])
+
+    def test_pending_draft_keeps_date_until_changed(self):
+        self._freeze_now()
+        yesterday = datetime(2026, 12, 23, tzinfo=WIB)
+        pending = self._coffee_pending().model_copy(update={"transaction_date": yesterday})
+
+        with patch.object(AIService, "_generate_structured") as mocked:
+            answered = AIService.chat(
+                self.db, self.user, AIChatRequest(message="BCA", pending_draft=pending)
+            )
+        mocked.assert_not_called()
+        self.assertEqual(answered.transaction_draft.transaction_date, yesterday)
+
+        for is_new, value, expected in (
+            (False, None, yesterday),
+            (False, "2026-12-22", datetime(2026, 12, 22, tzinfo=WIB)),
+            (False, "2026-12-30", None),
+            (True, None, None),
+        ):
+            with self.subTest(is_new=is_new, value=value):
+                llm = _ChatLLMResult(
+                    intent="record_transaction", reply="Oke", title="Jajan", amount=50000,
+                    type="expense", confidence_score=0.9, is_new_transaction=is_new,
+                    transaction_date=value,
+                )
+                with self._mock_llm(llm):
+                    result = AIService.chat(
+                        self.db, self.user,
+                        AIChatRequest(message="ya tapi 50rb", pending_draft=pending),
+                    )
+                self.assertEqual(result.transaction_draft.transaction_date, expected)
+
+    def test_scan_receipt_date_is_wib(self):
+        self._freeze_now()
+        cases = [
+            ("2026-12-20", datetime(2026, 12, 20, tzinfo=WIB)),
+            ("2026-12-20T10:15", datetime(2026, 12, 20, 10, 15, tzinfo=WIB)),
+            ("2062-12-20", None),
+        ]
+        for value, expected in cases:
+            with self.subTest(value=value):
+                llm = _ReceiptLLMResult(total_amount=48500, transaction_date=value)
+                with self._mock_llm(llm):
+                    result = AIService.scan_receipt(self.db, self.user, b"img", "image/jpeg")
+                self.assertEqual(result.transaction_date, expected)
+
     # ---------------- scan struk ----------------
     def test_scan_receipt_returns_total_items_and_validated_category(self):
         llm = _ReceiptLLMResult(
@@ -358,6 +633,37 @@ class AIServiceParseAndChatTestCase(unittest.TestCase):
         mocked.assert_not_called()
         self.assertEqual(ctx_type.exception.status_code, 415)
         self.assertEqual(ctx_size.exception.status_code, 413)
+
+    # ---------------- log error Gemini ----------------
+    def test_gemini_errors_are_logged_without_private_data(self):
+        secret = "kopi rahasia 20rb"
+        key_error = {
+            "error": {
+                "code": 400, "status": "INVALID_ARGUMENT", "message": secret,
+                "details": [{"reason": "API_KEY_INVALID"}],
+            }
+        }
+        busy = {"error": {"code": 503, "status": "UNAVAILABLE", "message": secret}}
+        bad_json = SimpleNamespace(parsed=None, text='{"intent": "' + secret + '"}')
+        cases = [
+            (genai_errors.ServerError(503, busy), 502, ["503", "UNAVAILABLE"]),
+            (genai_errors.ClientError(400, key_error), 502, ["400", "API_KEY_INVALID"]),
+            (genai_errors.ClientError(429, {"error": {"status": "RESOURCE_EXHAUSTED"}}), 429, ["429"]),
+            (TimeoutError(secret), 504, ["TimeoutError"]),
+            ([bad_json], 502, ["_ChatLLMResult"]),
+        ]
+        for side_effect, status_code, expected in cases:
+            with self.subTest(expected=expected):
+                with patch.object(AIService, "_get_gemini_client") as client, \
+                        self.assertLogs("app.service.ai_service", "WARNING") as logs, \
+                        self.assertRaises(HTTPException) as ctx:
+                    client.return_value.models.generate_content.side_effect = side_effect
+                    AIService.chat(self.db, self.user, AIChatRequest(message=secret))
+                output = "\n".join(logs.output)
+                self.assertEqual(ctx.exception.status_code, status_code)
+                for text in expected:
+                    self.assertIn(text, output)
+                self.assertNotIn("rahasia", output)
 
     # ---------------- konfigurasi ----------------
     def test_missing_api_key_raises_503(self):
