@@ -20,6 +20,7 @@ import { CameraView, useCameraPermissions } from "expo-camera";
 import { Feather, MaterialCommunityIcons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
 import {
   GestureHandlerRootView,
   GestureDetector,
@@ -630,11 +631,23 @@ export default function BottomSheetActionScreen() {
           `\n\nPeriksa ${suggested ? "" : "kategori, "}dompet, dan tanggal, lalu tekan Simpan Transaksi.`,
       );
     },
-    onError: (err: Error) => {
+    onError: (err: Error, asset) => {
+      // Foto bermasalah (ukuran, format, buram): mengirim foto yang sama tidak akan membantu
+      const status = isAxiosError(err) ? err.response?.status : undefined;
+      const isPhotoProblem = status === 413 || status === 415 || status === 422;
       Alert.alert(
         "Scan Gagal",
         err.message ||
           "Struk tidak dapat dibaca. Coba foto ulang dengan lebih jelas.",
+        isPhotoProblem
+          ? [{ text: "Ganti Foto" }]
+          : [
+              { text: "Tutup", style: "cancel" },
+              {
+                text: "Coba Lagi",
+                onPress: () => scanReceiptMutation.mutate(asset),
+              },
+            ],
       );
     },
     onSettled: () => setIsScanning(false),

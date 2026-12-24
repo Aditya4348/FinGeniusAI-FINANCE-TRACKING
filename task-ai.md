@@ -121,13 +121,13 @@ Dokumen ini adalah panduan terstruktur per-sprint untuk membangun fitur kecerdas
 **Tujuan:** Memastikan seluruh fitur AI stabil, tahan terhadap gangguan jaringan/API limit, dan nyaman digunakan di perangkat nyata.
 
 ### 4.1. Backend Hardening & Testing
-- [ ] Tambahkan penanganan error khusus untuk kegagalan Gemini API (timeout, quota/rate-limit `429`, respons tidak valid) dengan HTTP status & pesan error yang jelas dan ramah pengguna.
-- [ ] Pastikan sanitasi ukuran gambar dan panjang teks input agar tidak memboroskan token.
-- [ ] Buat script/suite pengujian API AI (menguji `/mapping-rules`, `/chat`, `/parse-text`, dan `/scan-receipt` dengan payload valid dan invalid).
+- [x] Tambahkan penanganan error khusus untuk kegagalan Gemini API (timeout, quota/rate-limit `429`, respons tidak valid) dengan HTTP status & pesan error yang jelas dan ramah pengguna.
+- [x] Pastikan sanitasi ukuran gambar dan panjang teks input agar tidak memboroskan token.
+- [x] Buat script/suite pengujian API AI (menguji `/mapping-rules`, `/chat`, `/parse-text`, dan `/scan-receipt` dengan payload valid dan invalid).
 
 ### 4.2. MobileApps UX Polishing & Verifikasi
-- [ ] Tambahkan feedback error yang informatif di tab **Chat AI** dan **Scan Nota** (misalnya tombol *Coba Lagi* jika koneksi ke AI gagal atau foto struk buram).
-- [ ] Pastikan `npx tsc --noEmit` lulus tanpa error baru di seluruh file terkait AI.
+- [x] Tambahkan feedback error yang informatif di tab **Chat AI** dan **Scan Nota** (misalnya tombol *Coba Lagi* jika koneksi ke AI gagal atau foto struk buram).
+- [x] Pastikan `npx tsc --noEmit` lulus tanpa error baru di seluruh file terkait AI.
 - [ ] Uji end-to-end di Android / Expo Go:
   - Buka `+` → langsung tampil **Chat AI** → kirim pesan transaksi → simpan → cek saldo dompet di Beranda & Riwayat.
   - Geser/ganti tab **Chat AI ↔ Catat ↔ Scan Nota** → pastikan animasi slide kanan/kiri mulus dan keyboard tidak menyebabkan bottom sheet hilang.

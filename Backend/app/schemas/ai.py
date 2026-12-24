@@ -88,14 +88,14 @@ class AIMappingRuleResponse(AIMappingRuleBase):
 class AIChatTransactionDraft(BaseModel):
     """Draft transaksi yang dihasilkan dari percakapan AI Chat."""
 
-    title: str = Field(..., description="Judul/nama transaksi yang diusulkan")
+    title: str = Field(..., max_length=100, description="Judul/nama transaksi yang diusulkan")
     amount: Decimal = Field(..., description="Nominal uang yang diusulkan")
     type: Literal["expense", "income"] = Field("expense", description="Tipe transaksi yang diusulkan")
     suggested_category_id: UUID | None = None
     suggested_category_name: str | None = None
     suggested_wallet_id: UUID | None = None
     suggested_wallet_name: str | None = None
-    note: str | None = Field(None, description="Catatan tambahan untuk transaksi yang diusulkan")
+    note: str | None = Field(None, max_length=500, description="Catatan tambahan untuk transaksi yang diusulkan")
     transaction_date: datetime | None = Field(None, description="Waktu transaksi (null berarti sekarang)")
 
 class AIChatRequest(BaseModel):

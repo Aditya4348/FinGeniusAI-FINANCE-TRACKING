@@ -634,6 +634,88 @@ class AIServiceParseAndChatTestCase(unittest.TestCase):
         self.assertEqual(ctx_type.exception.status_code, 415)
         self.assertEqual(ctx_size.exception.status_code, 413)
 
+    def test_long_gemini_text_is_truncated_in_draft(self):
+        llm = _ChatLLMResult(
+            intent="record_transaction", reply="Oke", title="t" * 300, note="n" * 900,
+            amount=50000, type="expense", wallet_id=str(self.bca.id), confidence_score=0.9,
+        )
+        with self._mock_llm(llm):
+            draft = AIService.chat(
+                self.db, self.user, AIChatRequest(message="beli buku 50rb")
+            ).transaction_draft
+        self.assertEqual(len(draft.title), 100)
+        self.assertEqual(len(draft.note), 500)
+
+    # ---------------- endpoint mapping-rules ----------------
+    def _api_client(self):
+        from fastapi.testclient import TestClient
+
+        from app.api.deps import get_current_user
+        from app.core.database import get_db
+        from app.main import app
+
+        app.dependency_overrides[get_current_user] = lambda: self.user
+        app.dependency_overrides[get_db] = lambda: self.db
+        self.addCleanup(app.dependency_overrides.clear)
+        return TestClient(app)
+
+    def test_mapping_rules_endpoint_crud(self):
+        client = self._api_client()
+        url = "/api/v1/ai/mapping-rules"
+
+        created = client.post(
+            url,
+            json={"keyword": " bensin ", "category_id": str(self.transport.id), "type": "expense"},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        self.assertEqual(created.json()["keyword"], "bensin")
+        self.assertEqual(created.json()["category_name"], "Transportasi")
+        rule_url = f"{url}/{created.json()['id']}"
+
+        keywords = [r["keyword"] for r in client.get(f"{url}?type=expense").json()]
+        self.assertCountEqual(keywords, ["kopi", "bensin"])
+        self.assertEqual(client.get(f"{url}?type=income").json(), [])
+
+        updated = client.put(rule_url, json={"keyword": "pertalite"})
+        self.assertEqual(updated.status_code, 200)
+        self.assertEqual(updated.json()["keyword"], "pertalite")
+
+        self.assertEqual(client.delete(rule_url).status_code, 204)
+        self.assertEqual(client.delete(rule_url).status_code, 404)
+
+    def test_mapping_rules_endpoint_rejects_invalid_payload(self):
+        client = self._api_client()
+        food, salary = str(self.food.id), str(self.salary.id)
+        cases = [
+            ("duplikat", {"keyword": "KOPI ", "category_id": food, "type": "expense"}, 409),
+            ("spasi saja", {"keyword": "   ", "category_id": food, "type": "expense"}, 400),
+            ("kosong", {"keyword": "", "category_id": food, "type": "expense"}, 422),
+            ("tipe salah", {"keyword": "bonus", "category_id": salary, "type": "expense"}, 400),
+            (
+                "kategori user lain",
+                {"keyword": "x", "category_id": str(self.other_category.id), "type": "expense"},
+                404,
+            ),
+        ]
+        for name, payload, expected in cases:
+            with self.subTest(name):
+                res = client.post("/api/v1/ai/mapping-rules", json=payload)
+                self.assertEqual(res.status_code, expected, res.text)
+
+    def test_mapping_rules_endpoint_hides_other_users_rules(self):
+        rule = AIMappingRule(
+            id=uuid.uuid4(), user_id=self.other_user.id, keyword="rahasia",
+            category_id=self.other_category.id, type="expense",
+        )
+        self.db.add(rule)
+        self.db.commit()
+        client = self._api_client()
+        url = "/api/v1/ai/mapping-rules"
+
+        self.assertEqual([r["keyword"] for r in client.get(url).json()], ["kopi"])
+        self.assertEqual(client.put(f"{url}/{rule.id}", json={"keyword": "x"}).status_code, 404)
+        self.assertEqual(client.delete(f"{url}/{rule.id}").status_code, 404)
+
     # ---------------- log error Gemini ----------------
     def test_gemini_errors_are_logged_without_private_data(self):
         secret = "kopi rahasia 20rb"
@@ -725,6 +807,21 @@ class AIEndpointTestCase(unittest.TestCase):
         body = res.json()
         self.assertEqual(body["intent"], "financial_qa")
         self.assertIsNone(body["transaction_draft"])
+
+    def test_chat_endpoint_validates_payload(self):
+        draft = {"title": "Beli kopi", "amount": "40000", "type": "expense"}
+        cases = [
+            ("pesan kosong", {"message": ""}),
+            ("pesan terlalu panjang", {"message": "a" * 501}),
+            ("tanpa pesan", {}),
+            ("judul draft terlalu panjang", {"message": "ya", "pending_draft": {**draft, "title": "a" * 101}}),
+            ("catatan draft terlalu panjang", {"message": "ya", "pending_draft": {**draft, "note": "a" * 501}}),
+        ]
+        with patch.object(AIService, "chat") as mocked:
+            for name, payload in cases:
+                with self.subTest(name):
+                    self.assertEqual(self.client.post("/api/v1/ai/chat", json=payload).status_code, 422)
+        mocked.assert_not_called()
 
     def test_scan_receipt_endpoint(self):
         from app.schemas.ai import AIReceiptScanResponse

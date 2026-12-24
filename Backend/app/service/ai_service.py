@@ -12,6 +12,7 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from app.schemas.ai import (
@@ -165,10 +166,31 @@ class AIService:
                 detail="Tipe kategori tidak sesuai dengan tipe aturan pemetaan",
             )
 
+        keyword = payload.keyword.strip()
+        if not keyword:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Keyword tidak boleh kosong",
+            )
+        duplicate = (
+            db.query(AIMappingRule.id)
+            .filter(
+                AIMappingRule.user_id == user_id,
+                AIMappingRule.type == payload.type,
+                func.lower(AIMappingRule.keyword) == keyword.lower(),
+            )
+            .first()
+        )
+        if duplicate:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Kata kunci '{keyword}' sudah ada",
+            )
+
         rule = AIMappingRule(
             user_id=user_id,
             category_id=payload.category_id,
-            keyword=payload.keyword.strip(),
+            keyword=keyword,
             type=payload.type,
         )
         db.add(rule)
@@ -793,7 +815,7 @@ class AIService:
             suggested_category_name=category.name if category else None,
             suggested_wallet_id=wallet.id if wallet else None,
             suggested_wallet_name=wallet.name if wallet else None,
-            note=result.note or (pending.note if pending is not None else None),
+            note=(result.note or "")[:500] or (pending.note if pending is not None else None),
             transaction_date=tx_date,
         )
 
