@@ -5,7 +5,7 @@ import jwt
 from pydantic import BaseModel
 
 from app.core.config import settings
-from app.schemas.user import TokenPayload
+from app.schemas.user import MAX_PASSWORD_BYTES, TokenPayload
 
 
 def hash_password(password: str) -> str:
@@ -20,7 +20,10 @@ password_hash = hash_password
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Memverifikasi plain password dengan hashed password."""
-    return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
+    password_bytes = plain_password.encode("utf-8")
+    if len(password_bytes) > MAX_PASSWORD_BYTES:
+        return False
+    return bcrypt.checkpw(password_bytes, hashed_password.encode("utf-8"))
 
 
 def create_access_token(

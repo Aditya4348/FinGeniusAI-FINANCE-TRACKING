@@ -322,6 +322,49 @@ class Sprint2TransactionsAndBudgetTestCase(unittest.TestCase):
             404,
         )
 
+    def test_partial_update_changes_type_and_keeps_other_fields(self):
+        created = self.client.post(
+            "/api/v1/transactions",
+            json={
+                "wallet_id": str(self.wallet_a1.id),
+                "category_id": str(self.cat_exp.id),
+                "amount": "100000.00",
+                "type": "expense",
+                "title": "Salah Tipe",
+                "note": "Catatan lama",
+            },
+        ).json()
+        url = f"/api/v1/transactions/{created['id']}"
+
+        # Tipe berubah tanpa kategori baru ditolak dan saldo tidak ikut berubah
+        rejected = self.client.put(url, json={"type": "income"})
+        self.assertEqual(rejected.status_code, 400)
+        self.assertEqual(self._wallet_balance(self.wallet_a1.id), Decimal("900000.00"))
+
+        updated = self.client.put(
+            url,
+            json={"type": "income", "category_id": str(self.cat_inc.id), "note": None},
+        )
+        self.assertEqual(updated.status_code, 200)
+        body = updated.json()
+        self.assertEqual(body["type"], "income")
+        self.assertEqual(body["title"], "Salah Tipe")
+        self.assertIsNone(body["note"])
+        self.assertEqual(body["transaction_date"], created["transaction_date"])
+        self.assertEqual(self._wallet_balance(self.wallet_a1.id), Decimal("1100000.00"))
+
+        # Nominal melebihi saldo ditolak tanpa meninggalkan saldo setengah berubah
+        too_big = self.client.put(
+            url,
+            json={
+                "type": "expense",
+                "category_id": str(self.cat_exp.id),
+                "amount": "5000000.00",
+            },
+        )
+        self.assertEqual(too_big.status_code, 400)
+        self.assertEqual(self._wallet_balance(self.wallet_a1.id), Decimal("1100000.00"))
+
     def test_list_transactions_filters_pagination_and_summary(self):
         now = datetime.now(timezone.utc)
         last_month_dt = (now.replace(day=1) - timedelta(days=5)).isoformat()

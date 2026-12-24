@@ -3,6 +3,8 @@ from uuid import UUID
 from datetime import datetime
 from pydantic import BaseModel, EmailStr, Field, ConfigDict, field_validator, model_validator
 
+MAX_PASSWORD_BYTES = 72  # Batas panjang input bcrypt
+
 
 class UserBase(BaseModel):
     email: EmailStr
@@ -81,6 +83,13 @@ class DeleteUserRequest(BaseModel):
 class UserChangePassword(BaseModel):
     current_password: str
     new_password: str = Field(..., min_length=8, max_length=100)
+
+    @field_validator("new_password")
+    @classmethod
+    def validate_new_password_bytes(cls, v: str) -> str:
+        if len(v.encode("utf-8")) > MAX_PASSWORD_BYTES:
+            raise ValueError("Kata sandi terlalu panjang (maksimal 72 karakter)")
+        return v
 
 
 class UserResponse(BaseModel):

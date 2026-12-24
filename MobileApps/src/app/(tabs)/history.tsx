@@ -1,4 +1,4 @@
-import { View, Text, ScrollView, Pressable, FlatList, RefreshControl } from "react-native";
+import { Alert, View, Text, ScrollView, Pressable, FlatList, RefreshControl } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
 import { useState, useCallback } from "react";
@@ -13,6 +13,7 @@ import {
 import { TransactionResponse, TransactionType } from "@/types/transaction";
 import { SkeletonBox } from "@/components/Skeleton";
 import { ErrorState } from "@/components/ErrorState";
+import { EditTransactionModal } from "@/components/EditTransactionModal";
 
 type HistoryTab = "riwayat" | "analisis";
 
@@ -63,6 +64,7 @@ export default function HistoryScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [activeTab, setActiveTab] = useState<HistoryTab>("riwayat");
   const [filter, setFilter] = useState<"semua" | "masuk" | "keluar">("semua");
+  const [editingTransaction, setEditingTransaction] = useState<TransactionResponse | null>(null);
 
   const apiTypeFilter: TransactionType | undefined =
     filter === "masuk" ? "income" : filter === "keluar" ? "expense" : undefined;
@@ -96,6 +98,18 @@ export default function HistoryScreen() {
     }
   }, [refetchUser, refetch, queryClient]);
 
+  const handlePressTransaction = (item: TransactionResponse) => {
+    // Transfer tidak menyimpan dompet tujuan, jadi saldo kedua dompet tidak bisa dikembalikan.
+    if (item.type === "transfer") {
+      Alert.alert(
+        "Transfer Tidak Bisa Diubah",
+        "Untuk membatalkannya, buat transfer balik dengan nominal yang sama di halaman Dompet.",
+      );
+      return;
+    }
+    setEditingTransaction(item);
+  };
+
   const renderTransaction = ({ item }: { item: TransactionResponse }) => {
     const isIncome = item.type === "income";
     const color =
@@ -108,7 +122,10 @@ export default function HistoryScreen() {
       item.category_name || (isIncome ? "Pemasukan" : item.type === "transfer" ? "Transfer" : "Lainnya");
 
     return (
-      <View
+      <Pressable
+        onPress={() => handlePressTransaction(item)}
+        accessibilityRole="button"
+        accessibilityHint="Ketuk untuk mengubah atau menghapus transaksi"
         className="flex-row items-center mb-3 bg-white px-3.5 py-3.5 rounded-2xl border border-[#EEF2F6]"
         style={{
           shadowColor: "#000",
@@ -170,7 +187,7 @@ export default function HistoryScreen() {
             </Text>
           ) : null}
         </View>
-      </View>
+      </Pressable>
     );
   };
 
@@ -339,6 +356,14 @@ export default function HistoryScreen() {
       ) : (
         <AnalyticsScreen embedded />
       )}
+
+      {editingTransaction ? (
+        <EditTransactionModal
+          key={editingTransaction.id}
+          transaction={editingTransaction}
+          onClose={() => setEditingTransaction(null)}
+        />
+      ) : null}
     </View>
   );
 }

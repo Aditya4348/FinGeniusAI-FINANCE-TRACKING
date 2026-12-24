@@ -1,4 +1,4 @@
-import { View, Text, ScrollView, Pressable, Switch, Image, TextInput, Modal, Alert, StyleSheet, KeyboardAvoidingView, Platform, ActivityIndicator, RefreshControl } from 'react-native';
+import { View, Text, ScrollView, Pressable, Image, TextInput, Modal, Alert, StyleSheet, KeyboardAvoidingView, Platform, ActivityIndicator, RefreshControl } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather, Ionicons, MaterialCommunityIcons, FontAwesome5 } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
@@ -8,6 +8,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useQueryClient } from '@tanstack/react-query';
 import { UserUpdateProfile } from '@/types/auth';
 import { isAxiosError } from 'axios';
+import { ChangePasswordModal } from '@/components/ChangePasswordModal';
 
 export interface UserAccountSettings {
   name: string;
@@ -18,8 +19,6 @@ export interface UserAccountSettings {
   payday: number;
   currency: string;
   balanceFormat: string;
-  autoBackup: boolean;
-  lastBackupDate: string;
   avatarUri: string;
 }
 
@@ -32,8 +31,6 @@ const DEFAULT_SETTINGS: UserAccountSettings = {
   payday: 25,
   currency: 'IDR (Rp) - Rupiah Indonesia',
   balanceFormat: 'Lengkap (Rp 1.500.000)',
-  autoBackup: true,
-  lastBackupDate: 'Hari ini, 14:20 WIB',
   avatarUri: 'https://i.pravatar.cc/150?img=11',
 };
 
@@ -52,6 +49,14 @@ const BALANCE_FORMAT_OPTIONS = [
   'Sembunyikan Saldo (Sensor)',
 ];
 
+function ComingSoonBadge() {
+  return (
+    <View className="bg-gray-100 px-2 py-0.5 rounded-md">
+      <Text className="text-[10px] font-['Nunito_700Bold'] text-gray-500">Segera Hadir</Text>
+    </View>
+  );
+}
+
 export default function AccountSettingsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -60,7 +65,6 @@ export default function AccountSettingsScreen() {
 
   // Settings State
   const [settings, setSettings] = useState<UserAccountSettings>(DEFAULT_SETTINGS);
-  const [isBackingUp, setIsBackingUp] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -84,6 +88,7 @@ export default function AccountSettingsScreen() {
     'name' | 'username' | 'email' | 'phone' | 'job' | 'payday' | 'balanceFormat' | 'avatar' | null
   >(null);
   const [editValue, setEditValue] = useState('');
+  const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
 
   // Sinkronisasi data user dari backend ke settings lokal
   useEffect(() => {
@@ -116,16 +121,6 @@ export default function AccountSettingsScreen() {
       }
     } catch {
       // fallback to default
-    }
-  };
-
-  const saveSettings = async (newSettings: UserAccountSettings) => {
-    try {
-      setSettings(newSettings);
-      await AsyncStorage.setItem('user_account_settings', JSON.stringify(newSettings));
-      showToast('Perubahan berhasil disimpan');
-    } catch {
-      Alert.alert('Gagal', 'Terjadi kesalahan saat menyimpan pengaturan.');
     }
   };
 
@@ -225,57 +220,6 @@ export default function AccountSettingsScreen() {
     } finally {
       setIsSubmitting(false);
     }
-  };
-
-  const handleBackupNow = () => {
-    setIsBackingUp(true);
-    setTimeout(async () => {
-      const now = new Date();
-      const timeStr = `Hari ini, ${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')} WIB`;
-      const updated = { ...settings, lastBackupDate: timeStr };
-      await saveSettings(updated);
-      setIsBackingUp(false);
-      showToast('Cadangan data berhasil diperbarui ke Cloud');
-    }, 1200);
-  };
-
-  const handleExportData = () => {
-    Alert.alert(
-      'Ekspor Data Keuangan',
-      'Pilih format file laporan transaksi Anda:',
-      [
-        {
-          text: 'Excel (.xlsx)',
-          onPress: () => {
-            showToast('Laporan Excel berhasil diunduh ke folder Dokumen');
-          },
-        },
-        {
-          text: 'PDF Ringkasan',
-          onPress: () => {
-            showToast('Laporan PDF berhasil diunduh ke folder Dokumen');
-          },
-        },
-        { text: 'Batal', style: 'cancel' },
-      ]
-    );
-  };
-
-  const handleResetData = () => {
-    Alert.alert(
-      'Reset Data Transaksi?',
-      'Semua riwayat uang masuk, uang keluar, dan saldo dompet akan dikembalikan ke kondisi awal. Tindakan ini tidak dapat dibatalkan.',
-      [
-        { text: 'Batal', style: 'cancel' },
-        {
-          text: 'Ya, Reset',
-          style: 'destructive',
-          onPress: () => {
-            showToast('Semua data transaksi berhasil di-reset');
-          },
-        },
-      ]
-    );
   };
 
   return (
@@ -547,7 +491,7 @@ export default function AccountSettingsScreen() {
           className="bg-white rounded-[24px] p-5 mb-6 border border-[#F2F2F7]"
           style={{ shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.03, shadowRadius: 8, elevation: 1 }}
         >
-          <View className="flex-row items-center justify-between pb-4 border-b border-[#F2F2F7]">
+          <View className="flex-row items-center justify-between">
             <View className="flex-row items-center flex-1 pr-3">
               <View className="w-10 h-10 rounded-2xl bg-[#EFF6FF] items-center justify-center mr-3.5">
                 <Feather name="cloud" size={19} color="#0284C7" />
@@ -555,33 +499,11 @@ export default function AccountSettingsScreen() {
               <View className="flex-1">
                 <Text className="text-[14px] font-['Nunito_700Bold'] text-[#0F172A]">Cadangan Otomatis</Text>
                 <Text className="text-[11px] font-['Nunito_600SemiBold'] text-[#64748B] mt-0.5">
-                  Sinkronkan transaksi ke akun Google Drive Anda
+                  Simpan salinan transaksi ke cloud
                 </Text>
               </View>
             </View>
-            <Switch
-              value={settings.autoBackup}
-              onValueChange={(val) => saveSettings({ ...settings, autoBackup: val })}
-              trackColor={{ false: '#E2E8F0', true: '#BFDBFE' }}
-              thumbColor={settings.autoBackup ? '#0284C7' : '#94A3B8'}
-            />
-          </View>
-
-          <View className="flex-row items-center justify-between pt-4">
-            <View>
-              <Text className="text-[11px] font-['Nunito_600SemiBold'] text-[#8E8E93]">Terakhir Dicadangkan</Text>
-              <Text className="text-[13px] font-['Nunito_700Bold'] text-[#0F172A] mt-0.5">{settings.lastBackupDate}</Text>
-            </View>
-            <Pressable 
-              onPress={handleBackupNow}
-              disabled={isBackingUp}
-              className="px-4 py-2 bg-[#0284C7] rounded-xl flex-row items-center"
-            >
-              <Feather name="refresh-cw" size={14} color="white" />
-              <Text className="text-white text-[12px] font-['Nunito_700Bold'] ml-1.5">
-                {isBackingUp ? 'Menyimpan...' : 'Cadangkan'}
-              </Text>
-            </Pressable>
+            <ComingSoonBadge />
           </View>
         </View>
 
@@ -593,9 +515,27 @@ export default function AccountSettingsScreen() {
           className="bg-white rounded-[24px] p-4 mb-8 border border-[#F2F2F7]"
           style={{ shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.03, shadowRadius: 8, elevation: 1 }}
         >
-          {/* Ekspor Data */}
+          {/* Ubah Kata Sandi */}
           <Pressable 
-            onPress={handleExportData}
+            onPress={() => setIsPasswordModalOpen(true)}
+            className="flex-row items-center justify-between py-3.5 border-b border-[#F2F2F7]"
+          >
+            <View className="flex-row items-center flex-1 pr-3">
+              <View className="w-9 h-9 rounded-xl bg-[#EFF6FF] items-center justify-center mr-3">
+                <Feather name="lock" size={17} color="#0284C7" />
+              </View>
+              <View className="flex-1">
+                <Text className="text-[14px] font-['Nunito_700Bold'] text-[#0F172A]">Ubah Kata Sandi</Text>
+                <Text className="text-[11px] font-['Nunito_600SemiBold'] text-[#64748B] mt-0.5">
+                  Ganti kata sandi untuk masuk ke akun
+                </Text>
+              </View>
+            </View>
+            <Feather name="chevron-right" size={18} color="#C7C7CC" />
+          </Pressable>
+
+          {/* Ekspor Data */}
+          <View
             className="flex-row items-center justify-between py-3.5 border-b border-[#F2F2F7]"
           >
             <View className="flex-row items-center flex-1 pr-3">
@@ -609,12 +549,11 @@ export default function AccountSettingsScreen() {
                 </Text>
               </View>
             </View>
-            <Feather name="chevron-right" size={18} color="#C7C7CC" />
-          </Pressable>
+            <ComingSoonBadge />
+          </View>
 
           {/* Reset Data Transaksi */}
-          <Pressable 
-            onPress={handleResetData}
+          <View
             className="flex-row items-center justify-between py-3.5 border-b border-[#F2F2F7]"
           >
             <View className="flex-row items-center flex-1 pr-3">
@@ -628,8 +567,8 @@ export default function AccountSettingsScreen() {
                 </Text>
               </View>
             </View>
-            <Feather name="chevron-right" size={18} color="#C7C7CC" />
-          </Pressable>
+            <ComingSoonBadge />
+          </View>
 
           {/* Hapus Akun Permanen */}
           <Pressable 
@@ -865,6 +804,16 @@ export default function AccountSettingsScreen() {
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      {isPasswordModalOpen ? (
+        <ChangePasswordModal
+          onClose={() => setIsPasswordModalOpen(false)}
+          onSuccess={() => {
+            setIsPasswordModalOpen(false);
+            showToast('Kata sandi berhasil diperbarui');
+          }}
+        />
+      ) : null}
 
     </View>
   );
