@@ -6,9 +6,10 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
-from app.core.timezone import now_wib, start_of_day_utc
+from app.core.timezone import WIB, now_wib, start_of_day_utc
 from app.models.budget import BudgetSetting
 from app.models.category import Category
 from app.models.transaction import Transaction
@@ -16,6 +17,8 @@ from app.models.user import User
 from app.models.wallet import Wallet
 from app.schemas.transaction import (
     CategorySpendingItem,
+    DailyTotalItem,
+    DailyTotalsResponse,
     TransactionCreate,
     TransactionResponse,
     TransactionSummaryResponse,
@@ -25,6 +28,7 @@ from app.schemas.transaction import (
 from app.service.budget_service import BudgetService
 
 SummaryPeriod = Literal["this_month", "last_month", "3_months", "this_year", "payday_cycle"]
+MAX_DAILY_RANGE_DAYS = 62
 
 
 class TransactionService:
@@ -186,6 +190,7 @@ class TransactionService:
         tx_type: TransactionType | None = None,
         wallet_id: UUID | None = None,
         category_id: UUID | None = None,
+        search: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[TransactionResponse]:
@@ -206,6 +211,14 @@ class TransactionService:
             query = query.filter(Transaction.wallet_id == wallet_id)
         if category_id is not None:
             query = query.filter(Transaction.category_id == category_id)
+        keyword = (search or "").strip()
+        if keyword:
+            query = query.filter(
+                or_(
+                    Transaction.title.icontains(keyword, autoescape=True),
+                    Transaction.note.icontains(keyword, autoescape=True),
+                )
+            )
 
         transactions = (
             query.order_by(Transaction.transaction_date.desc(), Transaction.created_at.desc())
@@ -408,6 +421,60 @@ class TransactionService:
             start = start_of_day_utc(date(prev_year, prev_month, prev_payday))
 
         return start, end_now
+
+    @staticmethod
+    def get_daily_totals(
+        db: Session,
+        user_id: UUID,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
+    ) -> DailyTotalsResponse:
+        """Total pemasukan dan pengeluaran per hari (WIB); default Senin minggu ini sampai hari ini."""
+        last_day = end_date or now_wib().date()
+        first_day = start_date or last_day - timedelta(days=last_day.weekday())
+        day_count = (last_day - first_day).days + 1
+        if day_count < 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Tanggal mulai tidak boleh setelah tanggal akhir",
+            )
+        if day_count > MAX_DAILY_RANGE_DAYS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Rentang tanggal maksimal {MAX_DAILY_RANGE_DAYS} hari",
+            )
+
+        rows = (
+            db.query(Transaction.transaction_date, Transaction.type, Transaction.amount)
+            .filter(
+                Transaction.user_id == user_id,
+                Transaction.type.in_(("income", "expense")),
+                Transaction.transaction_date >= start_of_day_utc(first_day),
+                Transaction.transaction_date < start_of_day_utc(last_day + timedelta(days=1)),
+            )
+            .all()
+        )
+
+        totals: dict[tuple[date, str], Decimal] = defaultdict(lambda: Decimal("0.00"))
+        for tx_date, tx_type, amount in rows:
+            if tx_date.tzinfo is None:
+                tx_date = tx_date.replace(tzinfo=timezone.utc)
+            totals[(tx_date.astimezone(WIB).date(), tx_type)] += amount
+
+        days = [
+            DailyTotalItem(
+                date=day,
+                total_income=totals[(day, "income")],
+                total_expense=totals[(day, "expense")],
+            )
+            for day in (first_day + timedelta(days=i) for i in range(day_count))
+        ]
+        return DailyTotalsResponse(
+            total_income=sum((d.total_income for d in days), Decimal("0.00")),
+            total_expense=sum((d.total_expense for d in days), Decimal("0.00")),
+            days=days,
+        )
 
     @staticmethod
     def get_summary(

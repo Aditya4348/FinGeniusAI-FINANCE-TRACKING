@@ -1,10 +1,11 @@
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Query, status
 
 from app.api.deps import CurrentUser, DbSession
 from app.schemas.transaction import (
+    DailyTotalsResponse,
     TransactionCreate,
     TransactionResponse,
     TransactionSummaryResponse,
@@ -29,6 +30,7 @@ def list_transactions(
     type: TransactionType | None = Query(None, description="Filter tipe: expense, income, transfer"),
     wallet_id: UUID | None = Query(None, description="Filter berdasarkan ID dompet"),
     category_id: UUID | None = Query(None, description="Filter berdasarkan ID kategori"),
+    search: str | None = Query(None, max_length=100, description="Cari di judul dan catatan"),
     limit: int = Query(50, ge=1, le=100, description="Maksimal jumlah data per halaman"),
     offset: int = Query(0, ge=0, description="Offset data untuk pagination"),
 ):
@@ -41,6 +43,7 @@ def list_transactions(
         tx_type=type,
         wallet_id=wallet_id,
         category_id=category_id,
+        search=search,
         limit=limit,
         offset=offset,
     )
@@ -68,6 +71,27 @@ def get_transaction_summary(
         period=period,
         start_date=start_date,
         end_date=end_date,
+    )
+
+
+@router.get(
+    "/daily",
+    response_model=DailyTotalsResponse,
+    summary="Ambil total pemasukan dan pengeluaran per hari",
+)
+def get_daily_totals(
+    current_user: CurrentUser,
+    db: DbSession,
+    start_date: date | None = Query(
+        None, ge=date(2000, 1, 1), le=date(2100, 12, 31), description="Tanggal mulai WIB (YYYY-MM-DD)"
+    ),
+    end_date: date | None = Query(
+        None, ge=date(2000, 1, 1), le=date(2100, 12, 31), description="Tanggal akhir WIB (YYYY-MM-DD)"
+    ),
+):
+    """Mengembalikan total per hari (WIB), termasuk hari tanpa transaksi, untuk grafik mingguan."""
+    return TransactionService.get_daily_totals(
+        db, current_user.id, start_date=start_date, end_date=end_date
     )
 
 

@@ -90,6 +90,22 @@ class ChangePasswordTestCase(unittest.TestCase):
         self.assertEqual(self._change("a" * 73, NEW_PASSWORD).status_code, 400)
         self.assertEqual(self._change(OLD_PASSWORD, "a" * 72).status_code, 200)
 
+    def _register(self, password):
+        return self.client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "baru@example.com",
+                "password": password,
+                "name": "User Baru",
+                "username": "userbaru",
+            },
+        )
+
+    def test_register_rejects_password_over_72_bytes(self):
+        self.assertEqual(self._register("a" * 73).status_code, 422)
+        self.assertEqual(self._register("é" * 40).status_code, 422)
+        self.assertEqual(self._register("a" * 72).status_code, 201)
+
     def test_requires_authentication(self):
         self.assertEqual(self._change(OLD_PASSWORD, NEW_PASSWORD, headers={}).status_code, 401)
 

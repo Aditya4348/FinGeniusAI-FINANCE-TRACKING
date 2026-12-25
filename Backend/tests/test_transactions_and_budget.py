@@ -20,6 +20,7 @@ from app.api.deps import get_current_user
 from app.core.database import Base, get_db
 from app.main import app
 from app.models.category import Category
+from app.models.transaction import Transaction
 from app.models.user import User
 from app.models.wallet import Wallet
 from app.service.ai_service import AIService
@@ -640,6 +641,101 @@ class Sprint2TransactionsAndBudgetTestCase(unittest.TestCase):
                 self.assertEqual(
                     datetime.fromisoformat(body["period_start"].replace("Z", "+00:00")), expected
                 )
+
+    def test_daily_totals_group_by_wib_day_and_fill_empty_days(self):
+        # Rabu 2 Desember 2026 pukul 10.00 WIB
+        self._freeze_time(datetime(2026, 12, 2, 3, 0, tzinfo=timezone.utc))
+        self._post_expense("10000.00", "2026-11-29T16:59:00Z")  # Minggu 23.59 WIB
+        self._post_expense("20000.00", "2026-11-29T17:00:00Z")  # Senin 00.00 WIB
+        self._post_expense("5000.00", "2026-11-30T16:59:00Z")  # Senin 23.59 WIB
+        self._post_expense("7000.00", "2026-12-02T02:00:00Z")  # Rabu 09.00 WIB
+        self.client.post(
+            "/api/v1/transactions",
+            json={
+                "wallet_id": str(self.wallet_a1.id),
+                "amount": "50000.00",
+                "type": "income",
+                "title": "Bonus",
+                "transaction_date": "2026-12-02T02:30:00Z",
+            },
+        )
+        self.db.add(
+            Transaction(
+                user_id=self.user_a.id,
+                wallet_id=self.wallet_a1.id,
+                amount=Decimal("9000.00"),
+                type="transfer",
+                title="Transfer ke GoPay",
+                transaction_date=datetime(2026, 12, 2, 2, 0, tzinfo=timezone.utc),
+            )
+        )
+        self.db.commit()
+
+        # Tanpa parameter: Senin minggu ini sampai hari ini; transfer tidak dihitung
+        response = self.client.get("/api/v1/transactions/daily")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(
+            [(d["date"], Decimal(d["total_expense"]), Decimal(d["total_income"])) for d in body["days"]],
+            [
+                ("2026-11-30", Decimal("25000"), Decimal("0")),
+                ("2026-12-01", Decimal("0"), Decimal("0")),
+                ("2026-12-02", Decimal("7000"), Decimal("50000")),
+            ],
+        )
+        self.assertEqual(Decimal(body["total_expense"]), Decimal("32000"))
+        self.assertEqual(Decimal(body["total_income"]), Decimal("50000"))
+
+        sunday = self.client.get(
+            "/api/v1/transactions/daily?start_date=2026-11-29&end_date=2026-11-29"
+        ).json()
+        self.assertEqual(Decimal(sunday["total_expense"]), Decimal("10000"))
+
+        self.active_user = self.user_b
+        other = self.client.get("/api/v1/transactions/daily").json()
+        self.assertEqual(Decimal(other["total_expense"]), Decimal("0"))
+
+    def test_daily_totals_reject_invalid_range(self):
+        url = "/api/v1/transactions/daily"
+        reversed_range = self.client.get(f"{url}?start_date=2026-12-02&end_date=2026-12-01")
+        self.assertEqual(reversed_range.status_code, 400)
+        too_long = self.client.get(f"{url}?start_date=2026-01-01&end_date=2026-12-31")
+        self.assertEqual(too_long.status_code, 400)
+        full_month = self.client.get(f"{url}?start_date=2026-12-01&end_date=2026-12-31")
+        self.assertEqual(len(full_month.json()["days"]), 31)
+        for query in ("start_date=0001-01-01&end_date=0001-01-02", "end_date=9999-12-31"):
+            self.assertEqual(self.client.get(f"{url}?{query}").status_code, 422)
+
+    def test_search_matches_title_and_note_literally(self):
+        for title, note in (("Kopi Susu", None), ("Sarapan", "beli KOPI hitam"), ("Diskon 50%", None)):
+            created = self.client.post(
+                "/api/v1/transactions",
+                json={
+                    "wallet_id": str(self.wallet_a1.id),
+                    "category_id": str(self.cat_exp.id),
+                    "amount": "1000.00",
+                    "type": "expense",
+                    "title": title,
+                    "note": note,
+                },
+            )
+            self.assertEqual(created.status_code, 201, created.text)
+
+        def titles(search, **extra):
+            response = self.client.get(
+                "/api/v1/transactions", params={"search": search, **extra}
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            return {tx["title"] for tx in response.json()}
+
+        self.assertEqual(titles(" kopi "), {"Kopi Susu", "Sarapan"})
+        self.assertEqual(titles("%"), {"Diskon 50%"})
+        self.assertEqual(titles("_"), set())
+        self.assertEqual(len(titles("   ")), 3)
+        self.assertEqual(titles("kopi", type="income"), set())
+
+        self.active_user = self.user_b
+        self.assertEqual(titles("kopi"), set())
 
     def test_strict_mode_resets_at_midnight_wib(self):
         self._freeze_time(datetime(2026, 11, 30, 17, 30, tzinfo=timezone.utc))

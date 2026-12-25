@@ -1,5 +1,5 @@
 from uuid import UUID
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 from pydantic import BaseModel, Field, ConfigDict
@@ -80,3 +80,15 @@ class TransactionSummaryResponse(BaseModel):
     period_start: datetime | None = None
     period_end: datetime | None = None
     category_breakdown: list[CategorySpendingItem] = Field(default_factory=list)
+
+
+class DailyTotalItem(BaseModel):
+    date: date
+    total_income: Decimal
+    total_expense: Decimal
+
+
+class DailyTotalsResponse(BaseModel):
+    total_income: Decimal
+    total_expense: Decimal
+    days: list[DailyTotalItem]

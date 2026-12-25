@@ -6,6 +6,12 @@ from pydantic import BaseModel, EmailStr, Field, ConfigDict, field_validator, mo
 MAX_PASSWORD_BYTES = 72  # Batas panjang input bcrypt
 
 
+def _validate_password_bytes(v: str) -> str:
+    if len(v.encode("utf-8")) > MAX_PASSWORD_BYTES:
+        raise ValueError("Kata sandi terlalu panjang (maksimal 72 karakter)")
+    return v
+
+
 class UserBase(BaseModel):
     email: EmailStr
     name: str = Field(..., min_length=2, max_length=100, description="Nama lengkap pengguna")
@@ -41,6 +47,11 @@ class UserRegister(BaseModel):
         if not re.match(r"^[a-z0-9_.-]+$", v):
             raise ValueError("Username hanya boleh mengandung huruf kecil, angka, titik, strip, atau underscore")
         return v
+
+    @field_validator("password")
+    @classmethod
+    def validate_password_bytes(cls, v: str) -> str:
+        return _validate_password_bytes(v)
 
 
 class UserLogin(BaseModel):
@@ -87,9 +98,7 @@ class UserChangePassword(BaseModel):
     @field_validator("new_password")
     @classmethod
     def validate_new_password_bytes(cls, v: str) -> str:
-        if len(v.encode("utf-8")) > MAX_PASSWORD_BYTES:
-            raise ValueError("Kata sandi terlalu panjang (maksimal 72 karakter)")
-        return v
+        return _validate_password_bytes(v)
 
 
 class UserResponse(BaseModel):
